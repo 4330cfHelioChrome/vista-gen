@@ -1,26 +1,22 @@
 <svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 64 64">
+  <!-- Vista Gen mark: a "V" drawn as topographic contour lines (terrain generation),
+       opening onto a rising sun (the view). -->
   <defs>
-    <linearGradient id="sky" x1="0" y1="0" x2="0" y2="1">
-      <stop offset="0" stop-color="#2f6fb3"/>
-      <stop offset="0.65" stop-color="#f2a65e"/>
-      <stop offset="1" stop-color="#f7d08a"/>
+    <linearGradient id="bg" x1="0" y1="0" x2="0" y2="1">
+      <stop offset="0" stop-color="#16263d"/>
+      <stop offset="1" stop-color="#0b1422"/>
     </linearGradient>
-    <linearGradient id="far" x1="0" y1="0" x2="0" y2="1">
-      <stop offset="0" stop-color="#7d8fb0"/>
-      <stop offset="1" stop-color="#5d6f8f"/>
+    <linearGradient id="outer" x1="0" y1="0" x2="1" y2="1">
+      <stop offset="0" stop-color="#9be0b4"/>
+      <stop offset="1" stop-color="#4fb08a"/>
     </linearGradient>
-    <linearGradient id="near" x1="0" y1="0" x2="0" y2="1">
-      <stop offset="0" stop-color="#3f6b3a"/>
-      <stop offset="1" stop-color="#1f3a24"/>
+    <linearGradient id="inner" x1="0" y1="0" x2="1" y2="1">
+      <stop offset="0" stop-color="#7cc9e6"/>
+      <stop offset="1" stop-color="#3f8fc0"/>
     </linearGradient>
-    <clipPath id="r"><rect width="64" height="64" rx="14"/></clipPath>
   </defs>
-  <g clip-path="url(#r)">
-    <rect width="64" height="64" fill="url(#sky)"/>
-    <circle cx="44" cy="30" r="7" fill="#fff4d6"/>
-    <path d="M0 44 L14 26 L22 34 L32 18 L46 38 L54 30 L64 40 V64 H0 Z" fill="url(#far)"/>
-    <path d="M32 18 L28 23.5 L31 22 L33 24 L36 22.5 Z" fill="#eef3f8"/>
-    <path d="M0 52 C12 42 22 46 32 44 C44 42 52 48 64 46 V64 H0 Z" fill="url(#near)"/>
-    <path d="M0 58 C16 54 30 58 44 55 C52 53.5 58 55 64 56 V64 H0 Z" fill="#163020"/>
-  </g>
+  <rect width="64" height="64" rx="15" fill="url(#bg)"/>
+  <circle cx="32" cy="21.5" r="5" fill="#f6c35b"/>
+  <path d="M9 13 L32 54 L55 13" fill="none" stroke="url(#outer)" stroke-width="6" stroke-linecap="round" stroke-linejoin="round"/>
+  <path d="M19.5 13.5 L32 36 L44.5 13.5" fill="none" stroke="url(#inner)" stroke-width="4.5" stroke-linecap="round" stroke-linejoin="round"/>
 </svg>
