@@ -19,6 +19,9 @@ realistic terrain.
   that takes the sky's color, reflective animated water, ACES tone mapping, subtle bloom.
 - **Vegetation**: instanced pines, snowy pines, oaks, birches, palms, acacias, cacti, bushes and
   boulders that sway in the wind; distant forests are drawn as a canopy tint.
+- **Grass**: wind-blown grass tufts near the camera, colored by biome, fading out with distance.
+- **Ground detail**: procedural bump relief on soil and rock, wet sand at the waterline and
+  animated foam where waves meet the shore.
 - **Free camera**, seed input, random seed, teleport, shareable links, screenshots.
 
 ## Controls
@@ -73,8 +76,10 @@ src/render/atmosphere.ts   Shared uniforms + shader patch that adds aerial-persp
 src/render/sky.ts          Sky, sun/moon light, stars, environment (IBL) capture
 src/render/water.ts        Animated water surface
 src/render/vegetation.ts   Procedural tree/rock models drawn with GPU instancing
+src/render/grass.ts        Instanced grass tufts near the camera
 src/controls/flyControls.ts  Free-flight camera
 scripts/preview-map.ts     Top-down map renderer (Node)
+public/favicon.svg         Site icon (copied as-is into the build by Vite)
 .github/workflows/deploy.yml  Builds and deploys to GitHub Pages
 ```
 
@@ -98,6 +103,9 @@ GitHub Actions**.
 
 ## Changelog
 
+- **v0.2** — Grass near the camera; procedural bump detail on ground and rock; wet sand and
+  shoreline foam; softer mountain peaks; SVG favicon. Fixed: grass tufts were not drawn after
+  their buffer grew (three.js caches the instance limit per geometry).
 - **v0.1** — Initial version: seeded world generator with 11 biomes, rivers and mountains;
   quadtree LOD terrain streamed from Web Workers; sky with clouds, day/night cycle, stars;
   cascaded shadows; aerial-perspective fog; water; instanced vegetation; free camera; seed,
