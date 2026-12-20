@@ -2,6 +2,7 @@ import * as THREE from 'three';
 import { WorkerPool } from '../world/workerPool.ts';
 import { FLORA_MAX_TILE, type TileData } from '../world/tileBuilder.ts';
 import type { Vegetation } from './vegetation.ts';
+import type { Grass } from './grass.ts';
 
 /** Largest tile edge in meters. Tiles split into 4 children recursively near the camera. */
 export const ROOT_SIZE = 8192;
@@ -12,6 +13,7 @@ interface Tile {
   x: number; z: number; size: number;
   mesh: THREE.Mesh | null;
   flora: Float32Array | null;
+  grass: Float32Array | null;
   job: ReturnType<WorkerPool['submit']>['job'] | null;
   ready: boolean;
 }
@@ -33,6 +35,10 @@ export class Terrain {
   private lastPos = new THREE.Vector3(Infinity, 0, 0);
   private floraDirty = false;
   private floraKeys = '';
+  private grassKeys = '';
+  private cam = new THREE.Vector3();
+  /** Grass is uploaded only for tiles closer than this (meters). */
+  grassRange = 190;
   seed = 0;
   /** Meters. */
   viewDistance = 24000;
@@ -40,7 +46,7 @@ export class Terrain {
   splitK = 1.6;
   shadowMaxSize = 1024;
 
-  constructor(private material: THREE.Material, private vegetation: Vegetation) {}
+  constructor(private material: THREE.Material, private vegetation: Vegetation, private grass: Grass) {}
 
   get loading(): number { return this.pool.busy; }
   get tileCount(): number { return this.tiles.size; }
@@ -53,7 +59,9 @@ export class Terrain {
     this.tiles.clear();
     this.lastPos.set(Infinity, 0, 0);
     this.vegetation.rebuild([]);
+    this.grass.rebuild([]);
     this.floraKeys = '';
+    this.grassKeys = '';
   }
 
   /** Force the next update to recompute the tile set (after settings change). */
@@ -92,11 +100,13 @@ export class Terrain {
     // Only recompute when the camera moved a meaningful amount.
     if (this.lastPos.distanceTo(cam) > 24) {
       this.lastPos.copy(cam);
+      this.cam.copy(cam);
+      this.floraDirty = true;
       const want = this.desired(cam, aboveGround);
       for (const w of want.values()) {
         let t = this.tiles.get(w.key);
         if (!t) {
-          t = { key: w.key, x: w.x, z: w.z, size: w.size, mesh: null, flora: null, job: null, ready: false };
+          t = { key: w.key, x: w.x, z: w.z, size: w.size, mesh: null, flora: null, grass: null, job: null, ready: false };
           this.tiles.set(w.key, t);
           const sub = this.pool.submit({ seed: this.seed, x: w.x, z: w.z, size: w.size }, 0);
           t.job = sub.job;
@@ -139,6 +149,7 @@ export class Terrain {
     m.visible = false;
     t.mesh = m;
     t.flora = d.flora.length ? d.flora : null;
+    t.grass = d.grass.length ? d.grass : null;
     t.ready = true;
     this.group.add(m);
     this.resolveVisibility();
@@ -168,11 +179,23 @@ export class Terrain {
 
   private refreshFlora(): void {
     this.floraDirty = false;
-    const vis = [...this.tiles.values()].filter((t) => t.mesh?.visible && t.flora);
-    const keys = vis.map((t) => t.key).sort().join('|');
-    if (keys === this.floraKeys) return;
-    this.floraKeys = keys;
-    this.vegetation.rebuild(vis.map((t) => t.flora!));
+    const vis = [...this.tiles.values()].filter((t) => t.mesh?.visible && (t.flora || t.grass));
+    const c = this.cam;
+    const grassTiles = vis.filter((t) => {
+      if (!t.grass) return false;
+      const dx = Math.max(t.x - c.x, 0, c.x - (t.x + t.size)), dz = Math.max(t.z - c.z, 0, c.z - (t.z + t.size));
+      return dx * dx + dz * dz < this.grassRange * this.grassRange;
+    });
+    const floraKeys = vis.filter((t) => t.flora).map((t) => t.key).sort().join('|');
+    const grassKeys = grassTiles.map((t) => t.key).sort().join('|');
+    if (floraKeys !== this.floraKeys) {
+      this.floraKeys = floraKeys;
+      this.vegetation.rebuild(vis.filter((t) => t.flora).map((t) => t.flora!));
+    }
+    if (grassKeys !== this.grassKeys) {
+      this.grassKeys = grassKeys;
+      this.grass.rebuild(grassTiles.map((t) => t.grass!));
+    }
   }
 
   private dispose(t: Tile): void {
