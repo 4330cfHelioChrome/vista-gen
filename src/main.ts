@@ -14,6 +14,8 @@ import { Terrain } from './render/terrain.ts';
 import { Vegetation } from './render/vegetation.ts';
 import { Water } from './render/water.ts';
 import { Grass } from './render/grass.ts';
+import { Impostors } from './render/impostors.ts';
+import { zones, type Zones } from './world/tileBuilder.ts';
 import { SkySystem } from './render/sky.ts';
 import { FlyControls } from './controls/flyControls.ts';
 
@@ -31,7 +33,7 @@ renderer.shadowMap.type = THREE.PCFShadowMap;
 
 const scene = new THREE.Scene();
 scene.environmentIntensity = 0.5;
-const camera = new THREE.PerspectiveCamera(62, window.innerWidth / window.innerHeight, 0.5, 200000);
+const camera = new THREE.PerspectiveCamera(62, window.innerWidth / window.innerHeight, 0.5, 400000);
 
 const composer = new EffectComposer(renderer, new THREE.WebGLRenderTarget(1, 1, { type: THREE.HalfFloatType, samples: 4 }));
 composer.addPass(new RenderPass(scene, camera));
@@ -74,20 +76,23 @@ function remember(m: THREE.Material): void {
 // ---------------------------------------------------------------- world
 const terrainMat = createTerrainMaterial();
 remember(terrainMat);
-const vegetation = new Vegetation(() => {});
+const vegetation = new Vegetation(true);
+const farVegetation = new Vegetation(false, vegetation.material);
 remember(vegetation.material);
 const water = new Water(() => {});
 remember(water.mesh.material as THREE.Material);
-const grass = new Grass();
+const grass = new Grass('grass');
+const flowers = new Grass('flowers', grass.material);
 remember(grass.material);
+const impostors = new Impostors();
 makeCSM('medium');
 setupCSM(terrainMat);
 setupCSM(vegetation.material);
 setupCSM(water.mesh.material as THREE.Material);
 setupCSM(grass.material);
 
-const terrain = new Terrain(terrainMat, vegetation, grass);
-scene.add(terrain.group, vegetation.group, grass.mesh, water.mesh);
+const terrain = new Terrain(terrainMat, water.material, { vegetation, farVegetation, grass, flowers, impostors });
+scene.add(terrain.group, vegetation.group, farVegetation.group, grass.mesh, flowers.mesh, impostors.group, water.mesh);
 const sky = new SkySystem(renderer, scene);
 const controls = new FlyControls(camera, canvas);
 
@@ -231,6 +236,26 @@ window.addEventListener('resize', resize);
   resize();
 }
 
+// ---------------------------------------------------------------- place names
+const zone: Zones = { sub: 0, alp: 0, scree: 0, snow: 0 };
+/** Name of the place under the camera: landforms and altitude zones override the climate biome. */
+function describe(): string {
+  const s = sample;
+  if (s.water > s.h) return s.lake > 0.2 ? 'Lake' : s.river > 0.1 ? 'River' : 'Pond';
+  if (s.h < 0) return s.h < -120 ? 'Deep ocean' : s.h < -25 ? 'Ocean' : s.karst > 0.2 ? 'Karst bay' : 'Shallows';
+  if (s.volcano > 0.85) return 'Volcano crater';
+  if (s.volcano > 0.2) return 'Volcano';
+  if (s.karst > 0.5) return 'Karst towers';
+  zones(s.t, s.h, zone);
+  if (zone.snow > 0.5) return s.mountain > 0.3 ? 'Snowy peaks' : 'Glacier';
+  if (zone.scree > 0.5) return 'Stony peaks';
+  if (zone.alp > 0.5) return 'Alpine meadow';
+  if (zone.sub > 0.5) return 'Subalpine forest';
+  if (s.h < 4) return s.t < 0.25 ? 'Stony shore' : 'Beach';
+  if (s.river > 0.1) return 'River valley';
+  return BIOMES[s.biome].name;
+}
+
 // ---------------------------------------------------------------- loop
 const clock = new THREE.Timer();
 let fps = 60, statTimer = 0;
@@ -246,7 +271,8 @@ function frame(): void {
   const p = camera.position;
   world.sample(p.x, p.z, sample);
   const above = p.y - Math.max(sample.h, 0);
-  terrain.update(p, above);
+  terrain.update(p, above, controls.velocity, dt);
+  atmo.uSplitK.value = terrain.splitK;
   atmo.uFloraDist.value = terrain.floraDistance;
   water.update(camera);
   sky.update(dt, camera, scene, csm);
@@ -260,17 +286,17 @@ function frame(): void {
     statTimer = 0;
     if (sky.auto) timeInput.value = String(sky.time);
     timeLabel.textContent = fmtTime(sky.time);
-    const b = sample.h < 0 ? (sample.h < -30 ? 'Ocean' : 'Shallows') : sample.river > 0.3 ? 'River' : BIOMES[sample.biome].name;
-    $('biome').textContent = b;
+    $('biome').textContent = describe();
     $('stats').textContent =
       `alt ${p.y.toFixed(0)} m · ground ${sample.h.toFixed(0)} m\n` +
       `x ${p.x.toFixed(0)}  z ${p.z.toFixed(0)} · speed ${controls.speed.toFixed(0)} m/s\n` +
       `${fps.toFixed(0)} fps · tiles ${terrain.tileCount}` + (terrain.loading ? ` (+${terrain.loading})` : '') +
-      ` · flora ${vegetation.total} · grass ${grass.count}`;
+      ` · cache ${terrain.cached}\n` +
+      `trees ${vegetation.total + farVegetation.total} · far trees ${impostors.total} · grass ${grass.count} · flowers ${flowers.count}`;
   }
   requestAnimationFrame(frame);
 }
 requestAnimationFrame(frame);
 
 // Debug hook for automated screenshots.
-Object.assign(window, { __vista: { camera, controls, sky, terrain, world: () => world, setSeed, atmo, renderer, scene, bloom, grass } });
+Object.assign(window, { __vista: { camera, controls, sky, terrain, world: () => world, setSeed, atmo, renderer, scene, bloom, grass, impostors } });
