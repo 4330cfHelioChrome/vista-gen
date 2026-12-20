@@ -12,9 +12,18 @@ export function createTerrainMaterial(): THREE.MeshStandardMaterial {
   return patchMaterial(mat, {
     cacheKey: 'vg-terrain',
     vertexHeader: /* glsl */ `
-      attribute vec3 ground; attribute vec3 rock; attribute vec4 params;
+      attribute vec3 ground; attribute vec3 rock; attribute vec4 params; attribute vec2 morph;
       varying vec3 vGround; varying vec3 vRock; varying vec4 vParams; varying vec3 vNormalW;`,
-    vertexBegin: /* glsl */ `vGround = ground; vRock = rock; vParams = params; vNormalW = normal;`,
+    // CDLOD geomorphing: as a tile nears the distance where it merges into its parent,
+    // its in-between vertices slide onto the parent's surface, so LOD swaps don't pop.
+    vertexBegin: /* glsl */ `
+      vGround = ground; vRock = rock; vParams = params; vNormalW = normal;
+      {
+        vec3 vgWp = (modelMatrix * vec4(transformed, 1.0)).xyz;
+        float vgS2 = morph.y * 2.0 * uSplitK;
+        float vgMk = smoothstep(vgS2 * 0.7, vgS2 * 0.95, distance(vgWp, cameraPosition));
+        transformed.y += morph.x * vgMk;
+      }`,
     fragmentHeader: /* glsl */ `varying vec3 vGround; varying vec3 vRock; varying vec4 vParams; varying vec3 vNormalW;`,
     colorFragment: /* glsl */ `
       vec3 vgN = normalize(vNormalW);
