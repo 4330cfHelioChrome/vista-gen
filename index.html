@@ -1,0 +1,67 @@
+<!DOCTYPE html>
+<html lang="en">
+  <head>
+    <meta charset="UTF-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+    <title>Vista Gen — procedural landscapes</title>
+    <meta name="description" content="Fly through endless procedurally generated landscapes in your browser." />
+  </head>
+  <body>
+    <canvas id="view"></canvas>
+
+    <div id="ui">
+      <section id="panel">
+        <header>
+          <h1>Vista Gen</h1>
+          <button id="toggle-panel" title="Collapse panel (H)">–</button>
+        </header>
+        <div id="panel-body">
+          <label class="row">Seed
+            <span class="inline">
+              <input id="seed" type="text" spellcheck="false" />
+              <button id="seed-go" title="Generate">Go</button>
+              <button id="seed-rand" title="Random seed">🎲</button>
+            </span>
+          </label>
+          <label class="row">Time <span id="time-label"></span>
+            <input id="time" type="range" min="0" max="24" step="0.01" />
+          </label>
+          <label class="check"><input id="cycle" type="checkbox" /> Day/night cycle</label>
+          <label class="row">View distance
+            <select id="view-dist">
+              <option value="12000">12 km</option>
+              <option value="24000" selected>24 km</option>
+              <option value="40000">40 km</option>
+              <option value="64000">64 km</option>
+            </select>
+          </label>
+          <label class="row">Quality
+            <select id="quality">
+              <option value="low">Low</option>
+              <option value="medium" selected>Medium</option>
+              <option value="high">High</option>
+            </select>
+          </label>
+          <label class="row">Clouds
+            <input id="clouds" type="range" min="0" max="0.9" step="0.01" />
+          </label>
+          <div class="buttons">
+            <button id="share">Copy link</button>
+            <button id="shot">Screenshot</button>
+            <button id="teleport">Teleport</button>
+          </div>
+          <p class="help">Click the view to look around (Esc releases).<br />
+            <b>WASD</b> move · <b>Space/E</b> up · <b>Q</b> down · <b>Shift</b> fast · <b>Wheel</b> speed · <b>H</b> hide UI</p>
+        </div>
+      </section>
+
+      <section id="info">
+        <div id="biome">—</div>
+        <div id="stats"></div>
+      </section>
+      <div id="toast"></div>
+    </div>
+
+    <script type="module" src="/src/main.ts"></script>
+  </body>
+</html>
