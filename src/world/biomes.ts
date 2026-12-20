@@ -21,6 +21,8 @@ export interface Biome {
   rock: number;
   /** Instances per 100 m x 100 m for each flora type. */
   flora: Partial<Record<Flora, number>>;
+  /** Grass tuft density near the camera (0..1). Defaults to 0. */
+  grass?: number;
   /** How much far-away terrain is tinted as forest canopy (0..1). */
   canopy: number;
   /** Terrain shaping weights. */
@@ -33,27 +35,27 @@ export interface Biome {
 }
 
 export const BIOMES: Biome[] = [
-  { name: 'Tundra', t: 0.05, m: 0.45, ground: 0xdfe6ee, rock: 0x6f7378, canopy: 0.05,
+  { name: 'Tundra', grass: 0.08, t: 0.05, m: 0.45, ground: 0xdfe6ee, rock: 0x6f7378, canopy: 0.05,
     flora: { [Flora.SnowPine]: 1.2, [Flora.Boulder]: 0.6 }, hills: 0.8 },
-  { name: 'Taiga', t: 0.25, m: 0.6, ground: 0x4c5f3a, rock: 0x6b6b68, canopy: 0.85,
+  { name: 'Taiga', grass: 0.35, t: 0.25, m: 0.6, ground: 0x4c5f3a, rock: 0x6b6b68, canopy: 0.85,
     flora: { [Flora.Pine]: 26, [Flora.SnowPine]: 3, [Flora.Boulder]: 0.8, [Flora.Bush]: 2 } },
-  { name: 'Cold steppe', t: 0.25, m: 0.2, ground: 0x8c8a5c, rock: 0x77746c, canopy: 0.05,
+  { name: 'Cold steppe', grass: 0.7, t: 0.25, m: 0.2, ground: 0x8c8a5c, rock: 0x77746c, canopy: 0.05,
     flora: { [Flora.Pine]: 0.6, [Flora.Boulder]: 1.2, [Flora.Bush]: 2 }, hills: 0.7 },
-  { name: 'Plains', t: 0.5, m: 0.35, ground: 0x6f9445, rock: 0x77756f, canopy: 0.1,
+  { name: 'Plains', grass: 1, t: 0.5, m: 0.35, ground: 0x6f9445, rock: 0x77756f, canopy: 0.1,
     flora: { [Flora.Oak]: 1.2, [Flora.Bush]: 4, [Flora.Boulder]: 0.3 }, flatten: 0.5, hills: 0.6 },
-  { name: 'Forest', t: 0.5, m: 0.62, ground: 0x4f7433, rock: 0x6d6b66, canopy: 0.9,
+  { name: 'Forest', grass: 0.55, t: 0.5, m: 0.62, ground: 0x4f7433, rock: 0x6d6b66, canopy: 0.9,
     flora: { [Flora.Oak]: 20, [Flora.Birch]: 6, [Flora.Bush]: 6, [Flora.Boulder]: 0.4 } },
-  { name: 'Birch forest', t: 0.4, m: 0.78, ground: 0x5d8238, rock: 0x6f6d68, canopy: 0.75,
+  { name: 'Birch forest', grass: 0.8, t: 0.4, m: 0.78, ground: 0x5d8238, rock: 0x6f6d68, canopy: 0.75,
     flora: { [Flora.Birch]: 22, [Flora.Oak]: 3, [Flora.Bush]: 5 } },
-  { name: 'Swamp', t: 0.62, m: 0.95, ground: 0x3f4f2a, rock: 0x575a4c, canopy: 0.6,
+  { name: 'Swamp', grass: 0.9, t: 0.62, m: 0.95, ground: 0x3f4f2a, rock: 0x575a4c, canopy: 0.6,
     flora: { [Flora.Oak]: 8, [Flora.Bush]: 10 }, flatten: 1.0, hills: 0.2 },
-  { name: 'Savanna', t: 0.78, m: 0.32, ground: 0xa49a4f, rock: 0x8a6e55, canopy: 0.15,
+  { name: 'Savanna', grass: 1, t: 0.78, m: 0.32, ground: 0xa49a4f, rock: 0x8a6e55, canopy: 0.15,
     flora: { [Flora.Acacia]: 2.2, [Flora.Bush]: 3, [Flora.Boulder]: 0.3 }, flatten: 0.4, hills: 0.8 },
-  { name: 'Jungle', t: 0.85, m: 0.8, ground: 0x3b6b22, rock: 0x5d5d50, canopy: 1.0,
+  { name: 'Jungle', grass: 0.75, t: 0.85, m: 0.8, ground: 0x3b6b22, rock: 0x5d5d50, canopy: 1.0,
     flora: { [Flora.Palm]: 14, [Flora.Oak]: 16, [Flora.Bush]: 14 }, hills: 1.3 },
-  { name: 'Desert', t: 0.9, m: 0.08, ground: 0xd8bd85, rock: 0xb08a5e, canopy: 0.0,
+  { name: 'Desert', grass: 0.02, t: 0.9, m: 0.08, ground: 0xd8bd85, rock: 0xb08a5e, canopy: 0.0,
     flora: { [Flora.Cactus]: 0.5, [Flora.Boulder]: 0.2 }, dunes: 1, flatten: 0.6, hills: 0.4 },
-  { name: 'Badlands', t: 0.75, m: 0.16, ground: 0xb5653a, rock: 0xa8552c, canopy: 0.0,
+  { name: 'Badlands', grass: 0.06, t: 0.75, m: 0.16, ground: 0xb5653a, rock: 0xa8552c, canopy: 0.0,
     flora: { [Flora.Cactus]: 0.2, [Flora.Bush]: 0.6 }, mesa: 1, strata: 1, hills: 0.5 },
 ];
 
