@@ -12,6 +12,10 @@ export const atmo = {
   uFogFalloff: { value: 1 / 1400 },
   /** Distance beyond which far forests are drawn as a canopy tint instead of trees. */
   uFloraDist: { value: 1200 },
+  /** Earth curvature: drop = distance^2 * uCurvature (1 / (2 * 6371 km)). */
+  uCurvature: { value: 1 / (2 * 6371000) },
+  /** LOD split factor, needed by the terrain geomorph. */
+  uSplitK: { value: 1.6 },
   /** Grass fades out (shrinks) towards this distance. */
   uGrassDist: { value: 170 },
   /** 0 = day, 1 = night. */
@@ -87,18 +91,25 @@ export function patchMaterial<T extends THREE.Material>(mat: T, o: PatchOptions)
     prev(shader, renderer);
     Object.assign(shader.uniforms, atmo, o.uniforms ?? {});
     shader.vertexShader = shader.vertexShader
-      .replace('#include <common>', `#include <common>\nvarying vec3 vWorldPos;\nuniform float uTime;\n${o.vertexHeader ?? ''}`)
+      .replace(
+        '#include <common>',
+        `#include <common>\nvarying vec3 vWorldPos;\nuniform float uTime; uniform float uCurvature; uniform float uSplitK; uniform float uGrassDist;\n${o.vertexHeader ?? ''}`,
+      )
       .replace('#include <begin_vertex>', `#include <begin_vertex>\n${o.vertexBegin ?? ''}`)
+      // Own projection: world position, then the planet's curvature drops distant
+      // geometry below the horizon, like on a real globe.
       .replace(
         '#include <project_vertex>',
-        `#include <project_vertex>
-        {
-          vec4 vgW = vec4(transformed, 1.0);
-          #ifdef USE_INSTANCING
-            vgW = instanceMatrix * vgW;
-          #endif
-          vWorldPos = (modelMatrix * vgW).xyz;
-        }`,
+        `vec4 vgW = vec4(transformed, 1.0);
+        #ifdef USE_INSTANCING
+          vgW = instanceMatrix * vgW;
+        #endif
+        vgW = modelMatrix * vgW;
+        vWorldPos = vgW.xyz;
+        vec2 vgDxz = vgW.xz - cameraPosition.xz;
+        vgW.y -= dot(vgDxz, vgDxz) * uCurvature;
+        vec4 mvPosition = viewMatrix * vgW;
+        gl_Position = projectionMatrix * mvPosition;`,
       );
     shader.fragmentShader = shader.fragmentShader
       .replace(
