@@ -75,7 +75,7 @@ export class World {
 
     // --- Mountains -------------------------------------------------------
     const mMask = smoothstep(0.18, 0.6, this.mnt.fbm(wx / 16000, wz / 16000, 4) * 1.4 + c * 0.45);
-    const r = this.ridge.ridged(wx / 6500, wz / 6500, 6, 2.0, 0.45);
+    const r = this.ridge.ridged(wx / 6500, wz / 6500, 6, 2.0, 0.4);
     const peaks = Math.pow(r, 2.1) * 2400 * mMask;
     out.mountain = mMask;
 
