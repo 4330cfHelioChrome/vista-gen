@@ -13,6 +13,7 @@ import { createTerrainMaterial } from './render/terrainMaterial.ts';
 import { Terrain } from './render/terrain.ts';
 import { Vegetation } from './render/vegetation.ts';
 import { Water } from './render/water.ts';
+import { Grass } from './render/grass.ts';
 import { SkySystem } from './render/sky.ts';
 import { FlyControls } from './controls/flyControls.ts';
 
@@ -77,13 +78,16 @@ const vegetation = new Vegetation(() => {});
 remember(vegetation.material);
 const water = new Water(() => {});
 remember(water.mesh.material as THREE.Material);
+const grass = new Grass();
+remember(grass.material);
 makeCSM('medium');
 setupCSM(terrainMat);
 setupCSM(vegetation.material);
 setupCSM(water.mesh.material as THREE.Material);
+setupCSM(grass.material);
 
-const terrain = new Terrain(terrainMat, vegetation);
-scene.add(terrain.group, vegetation.group, water.mesh);
+const terrain = new Terrain(terrainMat, vegetation, grass);
+scene.add(terrain.group, vegetation.group, grass.mesh, water.mesh);
 const sky = new SkySystem(renderer, scene);
 const controls = new FlyControls(camera, canvas);
 
@@ -262,11 +266,11 @@ function frame(): void {
       `alt ${p.y.toFixed(0)} m · ground ${sample.h.toFixed(0)} m\n` +
       `x ${p.x.toFixed(0)}  z ${p.z.toFixed(0)} · speed ${controls.speed.toFixed(0)} m/s\n` +
       `${fps.toFixed(0)} fps · tiles ${terrain.tileCount}` + (terrain.loading ? ` (+${terrain.loading})` : '') +
-      ` · flora ${vegetation.total}`;
+      ` · flora ${vegetation.total} · grass ${grass.count}`;
   }
   requestAnimationFrame(frame);
 }
 requestAnimationFrame(frame);
 
 // Debug hook for automated screenshots.
-Object.assign(window, { __vista: { camera, controls, sky, terrain, world: () => world, setSeed, atmo, renderer, scene, bloom } });
+Object.assign(window, { __vista: { camera, controls, sky, terrain, world: () => world, setSeed, atmo, renderer, scene, bloom, grass } });
