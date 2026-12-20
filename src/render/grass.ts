@@ -32,6 +32,34 @@ function tuftGeometry(): THREE.BufferGeometry {
   const n = new Float32Array(pos.length);
   for (let i = 1; i < n.length; i += 3) n[i] = 1;
   g.setAttribute('normal', new THREE.BufferAttribute(n, 3));
+  g.setAttribute('kind', new THREE.BufferAttribute(new Float32Array(pos.length / 3), 1));
+  return g;
+}
+
+/** A small clump of flowers: thin stems with a colored head each. */
+function flowerGeometry(): THREE.BufferGeometry {
+  const pos: number[] = [], kind: number[] = [];
+  const stems = 5;
+  for (let s = 0; s < stems; s++) {
+    const a = s * 2.4, r = 0.05 + (s % 3) * 0.09;
+    const x = Math.cos(a) * r, z = Math.sin(a) * r, h = 0.32 + (s % 4) * 0.07;
+    const w = 0.012;
+    const q = [[x - w, 0, z], [x + w, 0, z], [x + w, h, z], [x - w, h, z]];
+    pos.push(...q[0], ...q[1], ...q[2], ...q[0], ...q[2], ...q[3]);
+    kind.push(1, 1, 1, 1, 1, 1);
+    // Head: a tiny octahedron.
+    const head = new THREE.OctahedronGeometry(0.05 + (s % 2) * 0.02, 0).toNonIndexed();
+    head.scale(1, 0.6, 1);
+    head.translate(x, h + 0.02, z);
+    const p = head.getAttribute('position');
+    for (let i = 0; i < p.count; i++) { pos.push(p.getX(i), p.getY(i), p.getZ(i)); kind.push(2); }
+  }
+  const g = new THREE.BufferGeometry();
+  g.setAttribute('position', new THREE.Float32BufferAttribute(pos, 3));
+  const n = new Float32Array(pos.length);
+  for (let i = 1; i < n.length; i += 3) n[i] = 1;
+  g.setAttribute('normal', new THREE.BufferAttribute(n, 3));
+  g.setAttribute('kind', new THREE.Float32BufferAttribute(kind, 1));
   return g;
 }
 
@@ -41,7 +69,7 @@ function tuftGeometry(): THREE.BufferGeometry {
  * nothing towards uGrassDist so there is no visible edge.
  */
 export class Grass {
-  readonly mesh: THREE.Mesh;
+  readonly mesh!: THREE.Mesh;
   private base: THREE.BufferGeometry;
   private geo!: THREE.InstancedBufferGeometry;
   private capacity = 0;
@@ -49,13 +77,21 @@ export class Grass {
   private col!: THREE.InstancedBufferAttribute;
   readonly material: THREE.MeshStandardMaterial;
 
-  constructor() {
-    this.base = tuftGeometry();
+  constructor(kind: 'grass' | 'flowers' = 'grass', material?: THREE.MeshStandardMaterial) {
+    this.base = kind === 'grass' ? tuftGeometry() : flowerGeometry();
     this.alloc(1024);
-    this.material = new THREE.MeshStandardMaterial({ roughness: 0.9, side: THREE.DoubleSide });
-    patchMaterial(this.material, {
+    this.material = material ?? Grass.createMaterial();
+    this.mesh = new THREE.Mesh(this.geo, this.material);
+    this.mesh.frustumCulled = false;
+    this.mesh.receiveShadow = true;
+  }
+
+  /** Shared by grass and flowers. */
+  static createMaterial(): THREE.MeshStandardMaterial {
+    const material = new THREE.MeshStandardMaterial({ roughness: 0.9, side: THREE.DoubleSide });
+    return patchMaterial(material, {
       cacheKey: 'vg-grass',
-      vertexHeader: /* glsl */ `attribute vec4 gOff; attribute vec4 gCol; varying vec3 vGrassCol; uniform float uGrassDist;`,
+      vertexHeader: /* glsl */ `attribute vec4 gOff; attribute vec4 gCol; attribute float kind; varying vec3 vGrassCol;`,
       vertexBegin: /* glsl */ `
         {
           float vgDist = distance(gOff.xyz, cameraPosition);
@@ -69,14 +105,13 @@ export class Grass {
           p.z += sin(uTime * 1.7 + gOff.z * 0.31) * 0.18 * hh;
           float c = cos(gOff.w), s = sin(gOff.w);
           transformed = vec3(c * p.x - s * p.z, p.y, s * p.x + c * p.z) + gOff.xyz;
-          vGrassCol = gCol.rgb * mix(0.5, 1.12, clamp(position.y / 0.8, 0.0, 1.0));
+          // kind 0: grass blade (darker at the root), 1: flower stem, 2: flower head.
+          vGrassCol = kind < 0.5 ? gCol.rgb * mix(0.5, 1.12, clamp(position.y / 0.8, 0.0, 1.0))
+                    : kind < 1.5 ? vec3(0.05, 0.13, 0.03) : gCol.rgb * 1.2;
         }`,
       fragmentHeader: /* glsl */ `varying vec3 vGrassCol;`,
       colorFragment: /* glsl */ `diffuseColor.rgb = vGrassCol;`,
     });
-    this.mesh = new THREE.Mesh(this.geo, this.material);
-    this.mesh.frustumCulled = false;
-    this.mesh.receiveShadow = true;
   }
 
   /**
@@ -88,6 +123,7 @@ export class Grass {
     this.geo = new THREE.InstancedBufferGeometry();
     this.geo.setAttribute('position', this.base.getAttribute('position'));
     this.geo.setAttribute('normal', this.base.getAttribute('normal'));
+    this.geo.setAttribute('kind', this.base.getAttribute('kind'));
     this.geo.instanceCount = 0;
     if (this.mesh) this.mesh.geometry = this.geo;
     old?.dispose();
