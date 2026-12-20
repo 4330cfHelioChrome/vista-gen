@@ -8,21 +8,49 @@ realistic terrain.
 
 ## Features
 
-- **Infinite deterministic world** from a seed (same seed = same world on every machine).
-- **11 biomes** blended smoothly by temperature and moisture: tundra, taiga, cold steppe,
-  plains, forest, birch forest, swamp, savanna, jungle, desert (dunes), badlands (mesas with
-  red rock strata). Plus oceans, beaches, rivers, mountain ranges and altitude snow.
-- **Huge view distance** (12–64 km) via quadtree level-of-detail terrain: fine tiles near the
-  camera, coarse tiles far away. Tiles are generated in Web Workers.
-- **Shader look**: physical sky with clouds, day/night cycle, sunsets, stars, moonlight,
-  cascaded sun shadows, image-based lighting captured from the sky, aerial-perspective fog
-  that takes the sky's color, reflective animated water, ACES tone mapping, subtle bloom.
-- **Vegetation**: instanced pines, snowy pines, oaks, birches, palms, acacias, cacti, bushes and
-  boulders that sway in the wind; distant forests are drawn as a canopy tint.
-- **Grass**: wind-blown grass tufts near the camera, colored by biome, fading out with distance.
-- **Ground detail**: procedural bump relief on soil and rock, wet sand at the waterline and
-  animated foam where waves meet the shore.
-- **Free camera**, seed input, random seed, teleport, shareable links, screenshots.
+### Terrain (inspired by JJThunder To The Max and Lithosphere)
+- **Spline-shaped terrain** driven by three large noise fields, as in modern Minecraft world
+  generation: *continentalness* (giant and smaller continents, archipelagos, deep oceans),
+  *erosion* (picks the landform: extreme mountains, mountains, extreme hills, hills, flat
+  plains) and *peaks & valleys*.
+- **Long mountain ranges up to ~2000 m** that follow winding ridge "spines", shaped from ridged
+  noise blended with smooth noise so peaks are cinematic rather than needle-like.
+- **Gradual beaches**, and **steep sea cliffs** where ranges meet the coast.
+- **Karst towers** (Ha Long Bay-style on coasts, buttes inland), **volcanoes** with craters (some
+  form volcanic islands), **lakes with islands**, **rivers** that are rarer but carve valleys
+  even through high ground (water above sea level), **dunes**, **mesas**, **swamp ponds**.
+- **Large climate regions** (~50 km), so biomes are big and coherent.
+
+### Biomes (inspired by Still Life)
+- **20 climate biomes**, including transitional ones: ice plains, tundra, snowy taiga, taiga,
+  old-growth taiga, cold steppe, mixed forest, meadow, plains, woodland, deciduous forest, birch
+  forest, swamp, Mediterranean, shrubland, savanna, seasonal tropical forest, rainforest, desert,
+  badlands. All are blended smoothly by temperature and moisture.
+- **Altitude zones** on top: subalpine forest (stunted conifers) -> alpine meadow (flowers, no
+  trees) -> stony peaks (scree) -> snow / glacier. Plus volcanic basalt and ash, limestone karst,
+  beaches, stony shores, river and lake banks.
+- **Dense, simple vegetation**: 15 tree/rock types (pine, spruce, snowy pine, oak, birch, willow,
+  cypress, olive, acacia, palm, jungle giant, dead tree, cactus, bush, boulder), grass and
+  flowers colored per biome.
+
+### Level of detail (inspired by Voxy, Distant Horizons, DH SeedGen and Voxygen)
+- **Quadtree LOD from 128 m to 32 km tiles**, view distance up to **128 km**.
+- **Geomorphing (CDLOD)**: vertices slide onto the coarser level's surface before a swap, so
+  LOD changes do not pop; old tiles stay until replacements are ready, so there are no holes.
+- **Everything from the seed** (like SeedGen): distant tiles are computed directly, and far
+  forests are **faked with low-poly tree impostors** beyond the range of real trees.
+- **Background pre-generation** (like Voxygen): when workers are idle, tiles along the flight
+  path are generated a few seconds ahead. **Recently seen tiles are cached** in memory.
+- **Earth curvature**: distant terrain and the sea drop below the horizon like on a real globe.
+
+### Shader look
+- Physical sky with clouds, day/night cycle, sunsets, stars, moonlight, cascaded sun shadows,
+  image-based lighting captured from the sky, aerial-perspective fog that takes the sky's
+  color, reflective animated water (sea, lakes, rivers), shoreline foam, wet sand, procedural
+  bump detail, ACES tone mapping, subtle bloom.
+
+### App
+- Free camera, seed input, random seed, teleport, shareable links, screenshots.
 
 ## Controls
 
@@ -70,16 +98,17 @@ src/world/generator.ts     Height + climate function: continents, mountains, riv
 src/world/tileBuilder.ts   Builds one terrain tile mesh + vegetation instances
 src/world/tile.worker.ts   Web Worker entry that runs tileBuilder off the main thread
 src/world/workerPool.ts    Priority queue of tile jobs over several workers
-src/render/terrain.ts      Quadtree LOD manager (which tiles exist, seamless swaps)
+src/render/terrain.ts      Quadtree LOD manager: tile selection, swaps, cache, prefetch
 src/render/terrainMaterial.ts  Terrain shader: detail noise, rock, snow, strata, canopy tint
-src/render/atmosphere.ts   Shared uniforms + shader patch that adds aerial-perspective fog
+src/render/atmosphere.ts   Shared uniforms + shader patch: fog, earth curvature
 src/render/sky.ts          Sky, sun/moon light, stars, environment (IBL) capture
 src/render/water.ts        Animated water surface
 src/render/vegetation.ts   Procedural tree/rock models drawn with GPU instancing
-src/render/grass.ts        Instanced grass tufts near the camera
+src/render/impostors.ts    Low-poly distant tree impostors
+src/render/grass.ts        Instanced grass tufts and flowers near the camera
 src/controls/flyControls.ts  Free-flight camera
 scripts/preview-map.ts     Top-down map renderer (Node)
-public/favicon.svg         Site icon (copied as-is into the build by Vite)
+public/favicon.svg         Site icon: a 'V' drawn as contour lines with a sun (copied as-is by Vite)
 .github/workflows/deploy.yml  Builds and deploys to GitHub Pages
 ```
 
@@ -95,6 +124,19 @@ public/favicon.svg         Site icon (copied as-is into the build by Vite)
 - **Web Workers** — background threads; terrain generation runs there so the frame rate stays
   smooth while new land streams in.
 
+### Credits and references
+
+The terrain, biome and LOD design takes inspiration from the public descriptions of these
+Minecraft projects. No code or assets from them are used; everything here is written
+independently for smooth (non-voxel) terrain:
+[JJThunder To The Max](https://modrinth.com/project/jjthunder-to-the-max),
+[Lithosphere](https://modrinth.com/project/lithosphere),
+[Still Life](https://modrinth.com/project/still-life),
+[Voxy](https://modrinth.com/project/voxy),
+[Voxygen](https://modrinth.com/project/voxy-worldgen),
+[Distant Horizons](https://modrinth.com/project/distanthorizons),
+[Distant Horizons SeedGen](https://modrinth.com/project/distant-horizons-seedgen).
+
 ## Deployment (GitHub Pages)
 
 `.github/workflows/deploy.yml` builds and publishes on every push to `main`.
@@ -103,6 +145,11 @@ GitHub Actions**.
 
 ## Changelog
 
+- **v0.3** - New terrain generator (continentalness / erosion / peaks splines, mountain ranges
+  up to ~2000 m, karst, volcanoes, lakes, rivers at altitude); 20 climate biomes with
+  transitional ones and altitude zones; flowers; 6 new tree types; CDLOD geomorphing; 32 km
+  root tiles and up to 128 km view distance; tile cache and predictive pre-generation; distant
+  tree impostors; earth curvature; only nearby trees cast shadows; new favicon symbol.
 - **v0.2** — Grass near the camera; procedural bump detail on ground and rock; wet sand and
   shoreline foam; softer mountain peaks; SVG favicon. Fixed: grass tufts were not drawn after
   their buffer grew (three.js caches the instance limit per geometry).
