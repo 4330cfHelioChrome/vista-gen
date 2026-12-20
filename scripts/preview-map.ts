@@ -29,8 +29,9 @@ for (let j = 0; j < N; j++) for (let i = 0; i < N; i++) {
     const c = hexToLinear(BIOMES[k].ground);
     r += c[0] * s.w[k]; g += c[1] * s.w[k]; b += c[2] * s.w[k];
   }
+  if (s.water > s.h) { r = 0.05; g = 0.25; b = 0.45; } else if (s.volcano > 0.3) { r = g = b = 0.12; }
   if (s.h < 0) { water++; const d = Math.min(1, -s.h / 200); r = 0.02; g = 0.12 - d * 0.08; b = 0.35 - d * 0.2; }
-  else { counts[s.biome]++; if (s.h > 1400) { r = g = b = 0.9; } }
+  else { counts[s.biome]++; if (s.h > 1600) { r = g = b = 0.9; } }
   const o = (j * N + i) * 3;
   px[o] = r * 255; px[o + 1] = g * 255; px[o + 2] = b * 255;
 }
