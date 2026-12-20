@@ -5,6 +5,7 @@ import { patchMaterial } from './atmosphere.ts';
 import { mulberry32 } from '../world/noise.ts';
 
 const STRIDE = 7; // type, x, y, z, scale, rot, tint
+const sharedGeos: THREE.BufferGeometry[] = [];
 
 function srgb(hex: number): THREE.Color {
   return new THREE.Color().setHex(hex, THREE.SRGBColorSpace);
@@ -143,6 +144,65 @@ function buildFlora(type: number): THREE.BufferGeometry {
       parts.push(blob(1.5, 0.8, 6.8, 0.4, 1.3, 0x5f8f34, 41));
       parts.push(blob(1.3, -0.6, 10.5, -0.3, 1.4, 0x74a440, 42));
       break;
+    case 9: { // Spruce (old-growth): tall, narrow, many tiers
+      parts.push(trunk(0.45, 0.2, 6, 0x3f2d22));
+      for (let i = 0; i < 8; i++) {
+        const r = 2.9 - i * 0.32, y = 3 + i * 2.6;
+        const g = new THREE.ConeGeometry(r, 4.4, 8, 1, true);
+        g.translate(0, y + 2.2, 0);
+        lumpy(g, 0.12, 50 + i);
+        parts.push(part(g, i % 2 ? 0x1d3526 : 0x213b2a));
+      }
+      break;
+    }
+    case 10: { // Cypress: slim dark column
+      parts.push(trunk(0.25, 0.15, 2, 0x4a3828));
+      const g = lumpy(new THREE.SphereGeometry(1.4, 10, 10), 0.18, 60);
+      g.scale(1, 5.2, 1);
+      g.translate(0, 8.2, 0);
+      parts.push(part(g, 0x26402a));
+      break;
+    }
+    case 11: { // Dead tree: bare trunk and branches
+      const col = 0x6b625a;
+      parts.push(trunk(0.3, 0.12, 6.5, col));
+      for (let i = 0; i < 4; i++) {
+        const b = new THREE.CylinderGeometry(0.05, 0.12, 2.6, 4, 1, true);
+        b.translate(0, 1.3, 0);
+        b.rotateZ(0.7 + (i % 2) * 0.3);
+        b.rotateY(i * 1.7);
+        b.translate(0, 3 + i * 0.9, 0);
+        parts.push(part(b, col));
+      }
+      break;
+    }
+    case 12: { // Willow: wide crown with hanging curtains
+      parts.push(trunk(0.5, 0.3, 4.5, 0x4a3e2c));
+      parts.push(blob(3.6, 0, 7, 0, 0.65, 0x56732e, 70));
+      for (let i = 0; i < 10; i++) {
+        const a = (i / 10) * Math.PI * 2;
+        const c = new THREE.ConeGeometry(0.9, 4.5, 5, 1, true);
+        c.rotateX(Math.PI);
+        c.translate(Math.cos(a) * 3, 5.2, Math.sin(a) * 3);
+        parts.push(part(c, 0x5f7d33));
+      }
+      break;
+    }
+    case 13: // Jungle giant: tall trunk, layered wide crown
+      parts.push(trunk(0.8, 0.45, 16, 0x5c4a36, 8));
+      parts.push(blob(5.2, 0, 17, 0, 0.45, 0x2f5a1e, 80));
+      parts.push(blob(4.0, 3.2, 15.5, 1.5, 0.5, 0x386a24, 81));
+      parts.push(blob(3.8, -3.0, 15.8, -1.2, 0.5, 0x2c5520, 82));
+      parts.push(blob(3.0, 0.5, 19, -1.0, 0.5, 0x3d7027, 83));
+      break;
+    case 14: { // Olive: short gnarled trunk, silvery crown
+      const t = trunk(0.4, 0.25, 2.8, 0x5d5347);
+      t.rotateZ(0.12);
+      parts.push(t);
+      parts.push(blob(2.4, 0.3, 4.2, 0, 0.7, 0x6f7f52, 90));
+      parts.push(blob(1.8, -1.4, 3.8, 0.6, 0.7, 0x67784c, 91));
+      break;
+    }
   }
   const merged = mergeGeometries(parts)!;
   merged.computeBoundingSphere();
@@ -159,10 +219,22 @@ export class Vegetation {
   private geos: THREE.BufferGeometry[] = [];
   readonly material: THREE.MeshStandardMaterial;
 
-  constructor(setupMaterial: (m: THREE.Material) => void) {
-    this.material = new THREE.MeshStandardMaterial({ vertexColors: true, roughness: 0.85, metalness: 0 });
-    setupMaterial(this.material);
-    patchMaterial(this.material, {
+  /**
+   * @param castShadow Only trees close to the camera cast shadows; drawing every tree
+   * into every shadow cascade would cost more than the main view itself.
+   * @param material Share one compiled material between near and far sets.
+   */
+  constructor(private castShadow = true, material?: THREE.MeshStandardMaterial) {
+    this.material = material ?? Vegetation.createMaterial();
+    for (let t = 0; t < FLORA_COUNT; t++) {
+      this.geos.push(sharedGeos[t] ??= buildFlora(t));
+      this.meshes.push(this.makeMesh(t, 256));
+    }
+  }
+
+  static createMaterial(): THREE.MeshStandardMaterial {
+    const material = new THREE.MeshStandardMaterial({ vertexColors: true, roughness: 0.85, metalness: 0 });
+    return patchMaterial(material, {
       cacheKey: 'vg-flora',
       vertexBegin: /* glsl */ `
         #ifdef USE_INSTANCING
@@ -172,16 +244,12 @@ export class Vegetation {
           transformed.z += cos(uTime * 1.07 + vgPh * 1.3) * vgSway * 0.7;
         #endif`,
     });
-    for (let t = 0; t < FLORA_COUNT; t++) {
-      this.geos.push(buildFlora(t));
-      this.meshes.push(this.makeMesh(t, 256));
-    }
   }
 
   private makeMesh(type: number, capacity: number): THREE.InstancedMesh {
     const m = new THREE.InstancedMesh(this.geos[type], this.material, capacity);
     m.count = 0;
-    m.castShadow = true;
+    m.castShadow = this.castShadow;
     m.receiveShadow = true;
     m.frustumCulled = false; // instances span a large area; bounding sphere is recomputed loosely below
     m.instanceColor = new THREE.InstancedBufferAttribute(new Float32Array(capacity * 3), 3);
