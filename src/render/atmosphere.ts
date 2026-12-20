@@ -1,0 +1,116 @@
+import * as THREE from 'three';
+
+/**
+ * Uniforms shared by every patched material. Updating `.value` here updates all of them.
+ */
+export const atmo = {
+  uTime: { value: 0 },
+  /** Normalized direction *towards* the sun. */
+  uSunDir: { value: new THREE.Vector3(0, 1, 0) },
+  /** Fog density at sea level (1/m) and how fast it thins with altitude (1/m). */
+  uFogDensity: { value: 1 / 60000 },
+  uFogFalloff: { value: 1 / 1400 },
+  /** Distance beyond which far forests are drawn as a canopy tint instead of trees. */
+  uFloraDist: { value: 1200 },
+  /** 0 = day, 1 = night. */
+  uNight: { value: 0 },
+};
+
+/** GLSL helpers available in all patched fragment shaders. */
+export const GLSL_NOISE = /* glsl */ `
+float vgHash(vec2 p) { p = fract(p * vec2(123.34, 456.21)); p += dot(p, p + 45.32); return fract(p.x * p.y); }
+float vgNoise(vec2 p) {
+  vec2 i = floor(p), f = fract(p);
+  vec2 u = f * f * (3.0 - 2.0 * f);
+  return mix(mix(vgHash(i), vgHash(i + vec2(1, 0)), u.x), mix(vgHash(i + vec2(0, 1)), vgHash(i + vec2(1, 1)), u.x), u.y);
+}
+float vgFbm(vec2 p) {
+  float s = 0.0, a = 0.5;
+  for (int i = 0; i < 4; i++) { s += a * vgNoise(p); p = p * 2.03 + 17.1; a *= 0.5; }
+  return s;
+}
+`;
+
+/**
+ * Aerial perspective: exponential height fog whose color is the sky radiance
+ * (from the PMREM environment map) in the same view direction, so distant
+ * mountains melt into the actual sky color at any time of day.
+ */
+const FOG_FRAGMENT = /* glsl */ `
+{
+  vec3 vgRay = vWorldPos - cameraPosition;
+  float vgDist = length(vgRay);
+  vec3 vgDir = vgRay / max(vgDist, 1e-3);
+  float vgCamH = max(cameraPosition.y, 0.0);
+  float vgDy = vgRay.y * uFogFalloff;
+  // Analytic integral of density * exp(-falloff * height) along the view ray.
+  float vgLine = abs(vgDy) > 1e-4 ? (1.0 - exp(-vgDy)) / vgDy : 1.0;
+  float vgOptical = uFogDensity * exp(-vgCamH * uFogFalloff) * vgDist * vgLine;
+  float vgFog = 1.0 - exp(-vgOptical);
+  vec3 vgSky = vec3(0.5, 0.6, 0.7);
+  #if defined(USE_ENVMAP) && defined(ENVMAP_TYPE_PMREM)
+    vec3 vgFd = normalize(vec3(vgDir.x, max(vgDir.y, 0.06), vgDir.z));
+    vgSky = textureLod(envMap, envMapRotation * vgFd, roughnessToMip(0.35)).rgb;
+  #endif
+  gl_FragColor.rgb = mix(gl_FragColor.rgb, vgSky, clamp(vgFog, 0.0, 1.0));
+}
+`;
+
+export interface PatchOptions {
+  /** Extra uniforms for this material. */
+  uniforms?: Record<string, THREE.IUniform>;
+  vertexHeader?: string;
+  /** Inserted after `#include <begin_vertex>` (can modify `transformed`). */
+  vertexBegin?: string;
+  fragmentHeader?: string;
+  /** Replaces `#include <color_fragment>` (set `diffuseColor`). */
+  colorFragment?: string;
+  /** Inserted after `#include <roughnessmap_fragment>`. */
+  roughnessFragment?: string;
+  /** Replaces `#include <normal_fragment_maps>`. */
+  normalFragment?: string;
+  cacheKey: string;
+}
+
+/**
+ * Adds world-position varying + aerial-perspective fog to a built-in material and
+ * lets callers inject custom snippets. Chains any existing onBeforeCompile (CSM uses one).
+ */
+export function patchMaterial<T extends THREE.Material>(mat: T, o: PatchOptions): T {
+  const prev = mat.onBeforeCompile.bind(mat);
+  mat.onBeforeCompile = (shader, renderer) => {
+    prev(shader, renderer);
+    Object.assign(shader.uniforms, atmo, o.uniforms ?? {});
+    shader.vertexShader = shader.vertexShader
+      .replace('#include <common>', `#include <common>\nvarying vec3 vWorldPos;\nuniform float uTime;\n${o.vertexHeader ?? ''}`)
+      .replace('#include <begin_vertex>', `#include <begin_vertex>\n${o.vertexBegin ?? ''}`)
+      .replace(
+        '#include <project_vertex>',
+        `#include <project_vertex>
+        {
+          vec4 vgW = vec4(transformed, 1.0);
+          #ifdef USE_INSTANCING
+            vgW = instanceMatrix * vgW;
+          #endif
+          vWorldPos = (modelMatrix * vgW).xyz;
+        }`,
+      );
+    shader.fragmentShader = shader.fragmentShader
+      .replace(
+        '#include <common>',
+        `#include <common>
+        varying vec3 vWorldPos;
+        uniform float uTime; uniform vec3 uSunDir; uniform float uFogDensity; uniform float uFogFalloff;
+        uniform float uFloraDist; uniform float uNight;
+        ${GLSL_NOISE}
+        ${o.fragmentHeader ?? ''}`,
+      )
+      .replace('#include <fog_fragment>', FOG_FRAGMENT);
+    if (o.colorFragment) shader.fragmentShader = shader.fragmentShader.replace('#include <color_fragment>', o.colorFragment);
+    if (o.roughnessFragment)
+      shader.fragmentShader = shader.fragmentShader.replace('#include <roughnessmap_fragment>', `#include <roughnessmap_fragment>\n${o.roughnessFragment}`);
+    if (o.normalFragment) shader.fragmentShader = shader.fragmentShader.replace('#include <normal_fragment_maps>', o.normalFragment);
+  };
+  mat.customProgramCacheKey = () => o.cacheKey;
+  return mat;
+}
