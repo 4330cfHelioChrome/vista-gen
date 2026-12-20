@@ -1,0 +1,35 @@
+{
+  "name": "vista-gen",
+  "version": "1.0.0",
+  "description": "Fly through endless procedurally generated landscapes in the browser.",
+  "scripts": {
+    "dev": "vite",
+    "build": "tsc && vite build",
+    "preview": "vite preview",
+    "typecheck": "tsc",
+    "preview-map": "node scripts/preview-map.ts"
+  },
+  "repository": {
+    "type": "git",
+    "url": "git+https://github.com/4330cfHelioChrome/vista-gen.git"
+  },
+  "keywords": [],
+  "author": "",
+  "license": "MIT",
+  "bugs": {
+    "url": "https://github.com/4330cfHelioChrome/vista-gen/issues"
+  },
+  "homepage": "https://github.com/4330cfHelioChrome/vista-gen#readme",
+  "dependencies": {
+    "simplex-noise": "^4.0.3",
+    "three": "^0.187.0"
+  },
+  "devDependencies": {
+    "@types/node": "^26.6.12",
+    "@types/three": "^0.187.0",
+    "typescript": "^7.1.2",
+    "vite": "^8.4.4"
+  },
+  "type": "module",
+  "private": true
+}
