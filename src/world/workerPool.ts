@@ -1,0 +1,62 @@
+import type { TileData, TileRequest } from './tileBuilder.ts';
+
+interface Job { id: number; req: TileRequest; priority: number; resolve: (d: TileData) => void; cancelled: boolean }
+
+/**
+ * A small pool of Web Workers. Jobs wait in a priority queue (closest tiles first)
+ * and can be cancelled while queued, e.g. when the camera moved away.
+ */
+export class WorkerPool {
+  private workers: Worker[] = [];
+  private idle: Worker[] = [];
+  private queue: Job[] = [];
+  private running = new Map<number, Job>();
+  private nextId = 1;
+
+  constructor(count = Math.max(2, Math.min(6, (navigator.hardwareConcurrency || 4) - 1))) {
+    for (let i = 0; i < count; i++) {
+      const w = new Worker(new URL('./tile.worker.ts', import.meta.url), { type: 'module' });
+      w.onmessage = (e: MessageEvent<{ id: number; data: TileData }>) => {
+        const job = this.running.get(e.data.id);
+        this.running.delete(e.data.id);
+        this.idle.push(w);
+        if (job && !job.cancelled) job.resolve(e.data.data);
+        this.pump();
+      };
+      this.workers.push(w);
+      this.idle.push(w);
+    }
+  }
+
+  get busy(): number { return this.running.size + this.queue.length; }
+
+  submit(req: TileRequest, priority: number): { promise: Promise<TileData>; job: Job } {
+    let job!: Job;
+    const promise = new Promise<TileData>((resolve) => {
+      job = { id: this.nextId++, req, priority, resolve, cancelled: false };
+    });
+    this.queue.push(job);
+    return { promise, job };
+  }
+
+  cancel(job: Job): void {
+    job.cancelled = true;
+  }
+
+  /** Re-sort and start as many jobs as there are idle workers. */
+  pump(): void {
+    if (!this.idle.length) return;
+    this.queue = this.queue.filter((j) => !j.cancelled);
+    this.queue.sort((a, b) => a.priority - b.priority);
+    while (this.idle.length && this.queue.length) {
+      const job = this.queue.shift()!;
+      const w = this.idle.pop()!;
+      this.running.set(job.id, job);
+      w.postMessage({ id: job.id, req: job.req });
+    }
+  }
+
+  dispose(): void {
+    this.workers.forEach((w) => w.terminate());
+  }
+}
