@@ -8,6 +8,10 @@ export const TILE_RES = 64;
 export const FLORA_MAX_TILE = 512;
 /** Flora candidate grid spacing in meters (world-aligned, so placement is stable across LOD levels). */
 export const FLORA_CELL = 4;
+/** Tiles at or below this size also get grass tufts. */
+export const GRASS_MAX_TILE = 128;
+/** Grass candidate grid spacing in meters. */
+export const GRASS_CELL = 1.1;
 
 export interface TileRequest {
   seed: number;
@@ -27,6 +31,8 @@ export interface TileData {
   index: Uint16Array;
   /** Per instance: type, x, y, z, scale, rotation, tint (world coords). */
   flora: Float32Array;
+  /** Per grass tuft: x, y, z, rotation, r, g, b, scale (world coords, linear color). */
+  grass: Float32Array;
   minY: number;
   maxY: number;
 }
@@ -38,6 +44,7 @@ const SEABED = hexToLinear(0x9d8f6c);
 const DEEP = hexToLinear(0x3b4a4a);
 
 const CANOPY = BIOMES.map((b) => b.canopy);
+const GRASS = BIOMES.map((b) => b.grass ?? 0);
 const STRATA = BIOMES.map((b) => b.strata ?? 0);
 const FLORA_DENS: Float32Array[] = BIOMES.map((b) => {
   const a = new Float32Array(FLORA_COUNT);
@@ -172,8 +179,9 @@ export function buildTile(req: TileRequest): TileData {
   }
 
   const flora = req.size <= FLORA_MAX_TILE ? placeFlora(req, H, W, T, RIV, normals) : new Float32Array(0);
+  const grass = req.size <= GRASS_MAX_TILE ? placeGrass(req, H, W, ground, params, normals) : new Float32Array(0);
 
-  return { positions, normals, ground, rock, params, index: new Uint16Array(idx), flora, minY: minY - skirt, maxY };
+  return { positions, normals, ground, rock, params, index: new Uint16Array(idx), flora, grass, minY: minY - skirt, maxY };
 }
 
 function placeFlora(req: TileRequest, H: Float32Array, W: Float32Array, T: Float32Array, RIV: Float32Array, N: Float32Array): Float32Array {
@@ -224,6 +232,39 @@ function placeFlora(req: TileRequest, H: Float32Array, W: Float32Array, T: Float
       const rot = hash2(gx, gz, req.seed + 4) * Math.PI * 2;
       const tint = hash2(gx, gz, req.seed + 5);
       out.push(type, px, h, pz, scale, rot, tint);
+    }
+  }
+  return new Float32Array(out);
+}
+
+function placeGrass(req: TileRequest, H: Float32Array, W: Float32Array, ground: Float32Array, params: Float32Array, N: Float32Array): Float32Array {
+  const R = TILE_RES, G = R + 3, nb = BIOMES.length;
+  const step = req.size / R;
+  const cells = Math.floor(req.size / GRASS_CELL);
+  const out: number[] = [];
+  const seed = req.seed ^ 0x5bd1e995;
+  for (let cj = 0; cj < cells; cj++) {
+    for (let ci = 0; ci < cells; ci++) {
+      const gx = Math.round(req.x / GRASS_CELL) + ci, gz = Math.round(req.z / GRASS_CELL) + cj;
+      const px = (gx + hash2(gx, gz, seed)) * GRASS_CELL, pz = (gz + hash2(gx, gz, seed + 1)) * GRASS_CELL;
+      const fx = (px - req.x) / step, fz = (pz - req.z) / step;
+      if (fx < 0 || fz < 0 || fx >= R || fz >= R) continue;
+      const v = Math.round(fz) * (R + 1) + Math.round(fx);
+      let dens = 0;
+      for (let k = 0; k < nb; k++) dens += GRASS[k] * W[v * nb + k];
+      // Patchy meadows: a slow noise-like hash field modulates density.
+      const patch = 0.55 + 0.45 * Math.sin(px * 0.031 + Math.sin(pz * 0.017) * 3) * Math.sin(pz * 0.027 + Math.sin(px * 0.013) * 2);
+      dens *= patch * (1 - params[v * 4 + 1]) * smoothstep(0.8, 0.9, N[v * 3 + 1]);
+      if (hash2(gx, gz, seed + 2) > dens) continue;
+      const ix = Math.min(R - 1, Math.floor(fx)), iz = Math.min(R - 1, Math.floor(fz));
+      const tx = fx - ix, tz = fz - iz;
+      const g = (iz + 1) * G + (ix + 1);
+      const h = (H[g] * (1 - tx) + H[g + 1] * tx) * (1 - tz) + (H[g + G] * (1 - tx) + H[g + G + 1] * tx) * tz;
+      if (h < 2.2) continue;
+      const var1 = 0.8 + hash2(gx, gz, seed + 3) * 0.45;
+      out.push(px, h, pz, hash2(gx, gz, seed + 4) * 6.283,
+        ground[v * 3] * var1 * 1.05, ground[v * 3 + 1] * var1 * 1.1, ground[v * 3 + 2] * var1 * 0.9,
+        0.55 + hash2(gx, gz, seed + 5) * 0.8);
     }
   }
   return new Float32Array(out);
