@@ -12,6 +12,8 @@ export const atmo = {
   uFogFalloff: { value: 1 / 1400 },
   /** Distance beyond which far forests are drawn as a canopy tint instead of trees. */
   uFloraDist: { value: 1200 },
+  /** Grass fades out (shrinks) towards this distance. */
+  uGrassDist: { value: 170 },
   /** 0 = day, 1 = night. */
   uNight: { value: 0 },
 };
@@ -69,6 +71,9 @@ export interface PatchOptions {
   roughnessFragment?: string;
   /** Replaces `#include <normal_fragment_maps>`. */
   normalFragment?: string;
+  /** Arbitrary [search, replace] pairs applied to the vertex / fragment shader. */
+  vertexReplace?: [string, string][];
+  fragmentReplace?: [string, string][];
   cacheKey: string;
 }
 
@@ -110,6 +115,8 @@ export function patchMaterial<T extends THREE.Material>(mat: T, o: PatchOptions)
     if (o.roughnessFragment)
       shader.fragmentShader = shader.fragmentShader.replace('#include <roughnessmap_fragment>', `#include <roughnessmap_fragment>\n${o.roughnessFragment}`);
     if (o.normalFragment) shader.fragmentShader = shader.fragmentShader.replace('#include <normal_fragment_maps>', o.normalFragment);
+    for (const [a, b] of o.vertexReplace ?? []) shader.vertexShader = shader.vertexShader.replace(a, b);
+    for (const [a, b] of o.fragmentReplace ?? []) shader.fragmentShader = shader.fragmentShader.replace(a, b);
   };
   mat.customProgramCacheKey = () => o.cacheKey;
   return mat;
