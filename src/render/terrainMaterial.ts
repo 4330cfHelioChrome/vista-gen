@@ -45,7 +45,37 @@ export function createTerrainMaterial(): THREE.MeshStandardMaterial {
       float vgCanopy = vParams.x * smoothstep(uFloraDist * 0.55, uFloraDist, vgD) * (1.0 - vgSnow) * (1.0 - vgRockMix);
       vec3 vgCan = vGround * vec3(0.42, 0.55, 0.36) * (0.55 + 0.9 * vgFbm(vgP * 0.025));
       vgCol = mix(vgCol, vgCan, vgCanopy * 0.92);
+      // Wet sand just above the waterline, and animated foam where waves meet the shore.
+      float vgY = vWorldPos.y;
+      vgCol *= mix(1.0, 0.62, (1.0 - smoothstep(0.0, 2.2, vgY)) * step(-0.2, vgY) * (1.0 - vgSnow));
+      float vgWave = sin(uTime * 0.9 + vgN3 * 25.0 + vgP.x * 0.05) * 0.35;
+      float vgFoam = (1.0 - smoothstep(0.0, 0.55, abs(vgY + 0.15 - vgWave))) * smoothstep(0.35, 0.6, vgNoise(vgP * 0.45 + uTime * 0.25));
+      vgCol = mix(vgCol, vec3(0.85, 0.9, 0.92), vgFoam * 0.85);
       diffuseColor.rgb = vgCol;
+    `,
+    normalFragment: /* glsl */ `
+      #include <normal_fragment_maps>
+      {
+        // Procedural bump: small ground relief near the camera, rock relief farther out.
+        float vgBd = length(vWorldPos - cameraPosition);
+        float vgK1 = 1.0 - smoothstep(40.0, 350.0, vgBd);
+        float vgK2 = 1.0 - smoothstep(800.0, 4000.0, vgBd);
+        vec3 vgNw = normalize(vNormalW);
+        vec2 vgG = vec2(0.0);
+        if (vgK1 > 0.0) {
+          vec2 p = vWorldPos.xz * 0.5; float e = 0.35;
+          float h0 = vgFbm(p);
+          vgG += vec2(vgFbm(p + vec2(e, 0.0)) - h0, vgFbm(p + vec2(0.0, e)) - h0) / e * 0.55 * vgK1;
+        }
+        if (vgK2 > 0.0) {
+          vec2 p = vWorldPos.xz * 0.04 + vWorldPos.y * 0.01; float e = 0.3;
+          float h0 = vgFbm(p);
+          float rocky = smoothstep(0.12, 0.3, 1.0 - vgNw.y);
+          vgG += vec2(vgFbm(p + vec2(e, 0.0)) - h0, vgFbm(p + vec2(0.0, e)) - h0) / e * (0.25 + 0.9 * rocky) * vgK2;
+        }
+        vec3 vgB = normalize(vgNw - vec3(vgG.x, 0.0, vgG.y));
+        normal = normalize((viewMatrix * vec4(vgB, 0.0)).xyz);
+      }
     `,
     roughnessFragment: /* glsl */ `roughnessFactor = mix(roughnessFactor, 0.55, vgSnow);`,
   });
