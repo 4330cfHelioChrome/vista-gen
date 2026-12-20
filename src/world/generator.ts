@@ -1,11 +1,15 @@
-import { Noise, clamp, lerp, smoothstep, hashSeed } from './noise.ts';
+import { Noise, clamp, lerp, smoothstep, hashSeed, hash2, worley, spline, type Cell } from './noise.ts';
 import { BIOMES, biomeWeights } from './biomes.ts';
 
 export const SEA_LEVEL = 0;
+/** Bump when generation changes, so cached tiles from older versions are not reused. */
+export const GENERATOR_VERSION = 2;
 
 export interface Sample {
   /** Terrain height in meters (sea level = 0). */
   h: number;
+  /** Water surface height above sea level for lakes, rivers and ponds; -Infinity when none. */
+  water: number;
   /** Temperature / moisture 0..1 (before altitude cooling). */
   t: number;
   m: number;
@@ -13,106 +17,225 @@ export interface Sample {
   w: Float32Array;
   /** Index of the dominant biome. */
   biome: number;
-  /** 0..1, 1 = deep inland. */
+  /** 0..1 continentalness mapped to land: 0 open ocean, 1 deep inland. */
   land: number;
-  /** 0..1 river strength at this point. */
+  /** 0..1 river channel strength. */
   river: number;
-  /** 0..1 mountain influence. */
+  /** 0..1 mountain range influence. */
   mountain: number;
+  /** 0..1 karst tower region / tower body. */
+  karst: number;
+  /** 0..1 volcano cone influence (1 at the crater). */
+  volcano: number;
+  /** 0..1 lake basin. */
+  lake: number;
 }
 
 export function makeSample(): Sample {
-  return { h: 0, t: 0, m: 0, w: new Float32Array(BIOMES.length), biome: 0, land: 0, river: 0, mountain: 0 };
+  return {
+    h: 0, water: -Infinity, t: 0, m: 0, w: new Float32Array(BIOMES.length), biome: 0,
+    land: 0, river: 0, mountain: 0, karst: 0, volcano: 0, lake: 0,
+  };
 }
 
-// Per-biome shaping coefficients, pre-extracted for speed.
 const DUNES = BIOMES.map((b) => b.dunes ?? 0);
 const MESA = BIOMES.map((b) => b.mesa ?? 0);
 const FLATTEN = BIOMES.map((b) => b.flatten ?? 0);
 const HILLS = BIOMES.map((b) => b.hills ?? 1);
+const PONDS = BIOMES.map((b) => b.ponds ?? 0);
 
 /**
- * Deterministic world generator. Every function is pure in (seed, x, z), so the
- * main thread (camera collision) and the workers (meshes) always agree.
+ * Base surface height from continentalness: deep oceans, a continental shelf,
+ * gradual beaches and slowly rising inland plains.
+ */
+const COAST = spline([
+  [-1.0, -560], [-0.5, -460], [-0.28, -190], [-0.12, -45], [-0.03, -8],
+  [0.0, -1.5], [0.035, 2.5], [0.12, 14], [0.3, 45], [0.6, 95], [1.0, 150],
+]);
+/** Mountain amplitude from erosion: low erosion = extreme mountains, high = flat plains. */
+const RELIEF = spline([
+  [-1.0, 1.0], [-0.6, 0.88], [-0.35, 0.5], [-0.12, 0.2], [0.1, 0.07], [0.35, 0.015], [1.0, 0.0],
+]);
+/** Hill amplitude (meters) from erosion: rolling hills in the middle range. */
+const HILL = spline([[-1.0, 90], [-0.3, 160], [0.0, 120], [0.3, 45], [0.6, 14], [1.0, 6]]);
+
+const MAX_MOUNTAIN = 2000;
+
+/**
+ * Deterministic world generator, pure in (seed, x, z).
+ *
+ * Layout, from large to small:
+ * - Climate (temperature, moisture) on ~50 km scales: big, coherent biome regions.
+ * - Continentalness on ~90 km + ~20 km scales: giant continents, smaller ones,
+ *   archipelagos, deep oceans between them.
+ * - Erosion picks the landform class: extreme mountains, mountains, extreme hills,
+ *   hills, flat plains.
+ * - Long mountain ranges follow ridge "spines"; peaks are ridged noise blended
+ *   with smooth noise so they are tall but not needle-shaped.
+ * - Features: karst towers, volcanoes, lakes with islands, rivers that carve valleys
+ *   even through high ground, dunes, mesas, swamp ponds.
  */
 export class World {
   readonly seed: number;
-  private cont: Noise; private mnt: Noise; private ridge: Noise; private hill: Noise;
-  private temp: Noise; private moist: Noise; private warp: Noise; private river: Noise;
-  private detail: Noise; private dune: Noise; private mesa: Noise;
+  private cont: Noise; private cont2: Noise; private eros: Noise; private weird: Noise; private spine: Noise;
+  private ridge: Noise; private smooth: Noise; private hill: Noise;
+  private temp: Noise; private moist: Noise; private warp: Noise; private river: Noise; private riverRegion: Noise;
+  private detail: Noise; private dune: Noise; private mesa: Noise; private karstN: Noise; private lakeN: Noise;
+  private cell: Cell = { d: 0, cx: 0, cz: 0, px: 0, pz: 0 };
 
   constructor(seed: string | number) {
     this.seed = typeof seed === 'number' ? seed >>> 0 : hashSeed(seed);
     const s = this.seed;
-    this.cont = new Noise(s ^ 0x1001); this.mnt = new Noise(s ^ 0x2002); this.ridge = new Noise(s ^ 0x3003);
-    this.hill = new Noise(s ^ 0x4004); this.temp = new Noise(s ^ 0x5005); this.moist = new Noise(s ^ 0x6006);
-    this.warp = new Noise(s ^ 0x7007); this.river = new Noise(s ^ 0x8008); this.detail = new Noise(s ^ 0x9009);
-    this.dune = new Noise(s ^ 0xa00a); this.mesa = new Noise(s ^ 0xb00b);
+    const n = (k: number) => new Noise((s ^ Math.imul(k, 0x9e3779b1)) >>> 0);
+    this.cont = n(1); this.cont2 = n(2); this.eros = n(3); this.weird = n(4); this.spine = n(5);
+    this.ridge = n(6); this.smooth = n(7); this.hill = n(8); this.temp = n(9); this.moist = n(10);
+    this.warp = n(11); this.river = n(12); this.riverRegion = n(13); this.detail = n(14); this.dune = n(15);
+    this.mesa = n(16); this.karstN = n(17); this.lakeN = n(18);
   }
 
   sample(x: number, z: number, out: Sample): Sample {
-    // Large-scale domain warp: bends coastlines and ranges so nothing looks grid-like.
-    const wx = x + this.warp.fbm(x / 9000, z / 9000, 3) * 2600;
-    const wz = z + this.warp.fbm(x / 9000 + 50, z / 9000 + 50, 3) * 2600;
+    // Large-scale domain warp bends coastlines and ranges so nothing looks grid-like.
+    const wx = x + this.warp.fbm(x / 14000, z / 14000, 3) * 3500;
+    const wz = z + this.warp.fbm(x / 14000 + 50, z / 14000 + 50, 3) * 3500;
 
-    // --- Climate ---------------------------------------------------------
-    const t = clamp(0.5 + this.temp.fbm(wx / 26000, wz / 26000, 3) * 1.15, 0, 1);
-    const m = clamp(0.5 + this.moist.fbm(wx / 18000 + 9, wz / 18000 - 4, 3) * 1.15, 0, 1);
+    // --- Climate --------------------------------------------------------------
+    const t = clamp(0.5 + this.temp.fbm(wx / 52000, wz / 52000, 3) * 1.25 + this.temp.at(x / 7000, z / 7000) * 0.04, 0, 1);
+    const m = clamp(0.5 + this.moist.fbm(wx / 40000 + 9, wz / 40000 - 4, 3) * 1.25 + this.moist.at(x / 6000, z / 6000) * 0.04, 0, 1);
     out.t = t; out.m = m;
     out.biome = biomeWeights(t, m, out.w);
-    let dunes = 0, mesa = 0, flatten = 0, hills = 0;
+    let dunes = 0, mesa = 0, flatten = 0, hills = 0, ponds = 0;
     for (let i = 0; i < BIOMES.length; i++) {
       const wi = out.w[i];
-      dunes += DUNES[i] * wi; mesa += MESA[i] * wi; flatten += FLATTEN[i] * wi; hills += HILLS[i] * wi;
+      dunes += DUNES[i] * wi; mesa += MESA[i] * wi; flatten += FLATTEN[i] * wi; hills += HILLS[i] * wi; ponds += PONDS[i] * wi;
     }
 
-    // --- Continents ------------------------------------------------------
-    const c = this.cont.fbm(wx / 30000, wz / 30000, 5) * 1.5 + 0.17;
-    const land = smoothstep(-0.02, 0.22, c);
+    // --- Continents -----------------------------------------------------------
+    const c = this.cont.fbm(wx / 90000, wz / 90000, 5) * 1.7 + 0.2 + this.cont2.fbm(wx / 21000, wz / 21000, 4) * 0.33;
+    const base = COAST(c);
+    const land = smoothstep(-0.02, 0.3, c);
     out.land = land;
-    const oceanFloor = -20 - 260 * smoothstep(0.0, -0.45, c);
-    const lowland = 2 + 70 * smoothstep(0.0, 0.8, c);
 
-    // --- Mountains -------------------------------------------------------
-    const mMask = smoothstep(0.18, 0.6, this.mnt.fbm(wx / 16000, wz / 16000, 4) * 1.4 + c * 0.45);
-    const r = this.ridge.ridged(wx / 6500, wz / 6500, 6, 2.0, 0.4);
-    const peaks = Math.pow(r, 2.1) * 2400 * mMask;
-    out.mountain = mMask;
+    // --- Landform class from erosion -----------------------------------------
+    const e = this.eros.fbm(wx / 30000, wz / 30000, 4) * 1.5;
+    // Ranges: mountains concentrate along long winding spines.
+    const sp = 1 - Math.abs(this.spine.fbm(wx / 34000, wz / 34000, 3)) * 2.2;
+    const spineMask = smoothstep(0.0, 0.85, sp);
+    const coastFade = smoothstep(-0.04, 0.14, c); // lets ranges meet the sea as cliffs
+    const relief = RELIEF(e) * (0.25 + 0.75 * spineMask) * coastFade;
+    out.mountain = relief;
 
-    // --- Hills -----------------------------------------------------------
-    const hl = this.hill.fbm(wx / 1400, wz / 1400, 6) * 0.5 + 0.5;
-    const hillH = hl * hl * 190 * hills * (1 - 0.75 * flatten) * (0.4 + 0.6 * smoothstep(0.0, 0.5, c));
+    // Peaks and valleys: folded noise, like a ridge line seen from far away.
+    const pvRaw = this.weird.fbm(wx / 9000, wz / 9000, 3);
+    const pv = 1 - Math.abs(3 * Math.abs(pvRaw) - 1); // 0 valleys .. 1 peaks
 
-    let h = lerp(oceanFloor, lowland + hillH + peaks, land);
+    let h = base;
+    if (relief > 0.005) {
+      const r = this.ridge.ridged(wx / 7500, wz / 7500, 6, 2.0, 0.42);
+      const s = this.smooth.fbm(wx / 5200, wz / 5200, 4) * 0.5 + 0.5;
+      const shape = Math.pow(lerp(s, r, 0.68), 1.35);
+      h += relief * MAX_MOUNTAIN * shape * (0.6 + 0.4 * pv);
+    }
 
-    // --- Biome-specific shaping ------------------------------------------
+    // Hills (less where mountains already dominate, flattened in plains biomes).
+    const hl = this.hill.fbm(wx / 1600, wz / 1600, 5) * 0.5 + 0.5;
+    h += hl * hl * HILL(e) * hills * (1 - 0.8 * flatten) * smoothstep(-0.02, 0.2, c) * (1 - relief);
+
+    // --- Biome-specific shaping ----------------------------------------------
     if (dunes > 0.01) {
       const d = this.dune.ridged(wx / 420 + this.dune.at(x / 2000, z / 2000) * 0.4, wz / 260, 3);
-      h += d * 38 * dunes * land * (1 - mMask);
+      h += d * 38 * dunes * land * (1 - relief);
     }
     if (mesa > 0.01) {
-      // Plateaus with stepped cliffs.
-      const plateau = smoothstep(0.05, 0.25, this.mesa.fbm(wx / 2600, wz / 2600, 4)) * 260;
+      const plateau = smoothstep(0.05, 0.25, this.mesa.fbm(wx / 2600, wz / 2600, 4)) * 240;
       let hm = h + plateau;
-      const step = 34;
-      const k = hm / step, fk = Math.floor(k), f = k - fk;
-      hm = (fk + smoothstep(0.62, 0.95, f)) * step; // terraces
-      h = lerp(h, hm, mesa * land);
+      const k = hm / 34, fk = Math.floor(k);
+      hm = (fk + smoothstep(0.62, 0.95, k - fk)) * 34;
+      h = lerp(h, hm, mesa * land * (1 - relief));
     }
-    if (flatten > 0.01) h = lerp(h, Math.min(h, 3 + (h - 3) * 0.35), flatten * 0.6 * (1 - mMask));
+    if (flatten > 0.01) h = lerp(h, Math.min(h, 3 + (h - 3) * 0.35), flatten * 0.6 * (1 - relief));
 
-    // --- Rivers ----------------------------------------------------------
-    const rx = wx + this.warp.at(x / 1500, z / 1500) * 300, rz = wz + this.warp.at(x / 1500 + 7, z / 1500) * 300;
-    const rv = Math.abs(this.river.fbm(rx / 9000, rz / 9000, 4));
-    const lowFactor = 1 - smoothstep(120, 700, h);
-    const valley = (1 - smoothstep(0.0, 0.09, rv)) * lowFactor * land;
-    const channel = (1 - smoothstep(0.004, 0.016, rv)) * lowFactor * land;
-    h = lerp(h, 2 + (h - 2) * 0.25, valley * 0.8);
-    h = lerp(h, -4.5, channel);
-    out.river = channel;
+    // --- Karst towers (Ha Long Bay on coasts, buttes in dry land) ------------
+    out.karst = 0;
+    const kr = smoothstep(0.5, 0.68, this.karstN.fbm(wx / 26000, wz / 26000, 3)) * smoothstep(-0.25, -0.05, c) * (1 - smoothstep(0.2, 0.5, relief));
+    if (kr > 0.01) {
+      const cl = worley(x / 260, z / 260, this.seed ^ 0x51ed, this.cell);
+      const hc = hash2(cl.cx, cl.cz, this.seed ^ 0x77);
+      const jag = this.detail.at(x / 40, z / 40) * 0.06;
+      const body = 1 - smoothstep(0.22 + hc * 0.12, 0.34 + hc * 0.12, cl.d + jag);
+      const tower = body * (70 + hc * 190) * (0.7 + 0.3 * smoothstep(0, 0.25, cl.d));
+      h = Math.max(h, lerp(h, Math.max(h, 0) + tower, kr));
+      out.karst = kr * (0.4 + 0.6 * body);
+    }
 
-    // --- Small detail ----------------------------------------------------
-    h += this.detail.fbm(x / 90, z / 90, 3) * (2.5 + 6 * mMask) * land;
+    // --- Volcanoes (rare; may form volcanic islands) -------------------------
+    out.volcano = 0;
+    const vc = worley(x / 26000, z / 26000, this.seed ^ 0xb01c, this.cell);
+    if (hash2(vc.cx, vc.cz, this.seed ^ 0x99) < 0.06) {
+      const R = 0.16 + 0.08 * hash2(vc.cx, vc.cz, this.seed ^ 0x9a);
+      const d = vc.d + this.detail.fbm(x / 1800, z / 1800, 2) * 0.012;
+      if (d < R) {
+        const k = 1 - d / R;
+        const peak = 1300 + 700 * hash2(vc.cx, vc.cz, this.seed ^ 0x9b);
+        let cone = Math.pow(k, 1.7) * peak;
+        const crater = 0.07;
+        if (k > 1 - crater) cone -= Math.pow((k - (1 - crater)) / crater, 2) * 220;
+        // Gullies running down the flanks.
+        const ang = Math.atan2(z / 26000 - vc.pz, x / 26000 - vc.px);
+        cone *= 1 - 0.035 * Math.pow(Math.abs(Math.sin(ang * 14 + this.detail.at(d * 40, 3) * 2)), 3) * k;
+        const base0 = Math.max(h, -60);
+        const v = base0 + cone;
+        const blend = smoothstep(0, 0.25, k);
+        h = Math.max(h, lerp(h, v, blend));
+        out.volcano = smoothstep(0.1, 0.6, k);
+      }
+    }
+
+    // --- Lakes with islands ---------------------------------------------------
+    out.water = -Infinity;
+    out.lake = 0;
+    const lk = this.lakeN.fbm(wx / 15000, wz / 15000, 3);
+    const lakeMask = smoothstep(0.42, 0.5, lk) * smoothstep(0.08, 0.25, c) * (1 - smoothstep(0.25, 0.45, relief)) * (1 - out.volcano);
+    if (lakeMask > 0.001) {
+      const level = base + 6 + 30 * relief; // smooth (large scale) -> almost flat surface
+      const depth = 4 + 30 * smoothstep(0.5, 0.65, lk);
+      const island = Math.max(0, this.detail.fbm(x / 350, z / 350, 3) - 0.35) * 80;
+      const floor = level - depth + island;
+      if (h > floor) h = lerp(h, floor, lakeMask);
+      out.lake = lakeMask;
+      if (lakeMask > 0.2) out.water = level;
+    }
+
+    // --- Rivers: rarer, carving valleys through high ground -------------------
+    out.river = 0;
+    const region = smoothstep(-0.15, 0.15, this.riverRegion.fbm(wx / 45000, wz / 45000, 2));
+    if (region > 0.01 && c > -0.05) {
+      const rx = wx + this.warp.at(x / 1700, z / 1700) * 350, rz = wz + this.warp.at(x / 1700 + 7, z / 1700) * 350;
+      const rv = Math.abs(this.river.fbm(rx / 16000, rz / 16000, 4));
+      const valley = (1 - smoothstep(0.0, 0.07, rv)) * region;
+      if (valley > 0.001) {
+        const level = Math.max(1.2, base + 8 + relief * 380);
+        const channel = (1 - smoothstep(0.0022, 0.0055, rv)) * region;
+        if (h > level) h = lerp(h, level + (h - level) * 0.22, Math.pow(valley, 1.3));
+        const bed = level - 2 - 4 * channel;
+        h = lerp(h, Math.min(h, bed), channel);
+        out.river = channel;
+        if (channel > 0.12 && level > 0.8) out.water = Math.max(out.water, level);
+      }
+    }
+
+    // --- Swamp ponds ------------------------------------------------------------
+    if (ponds > 0.2 && h > 0.5 && h < 40 && relief < 0.1) {
+      const p = this.detail.fbm(x / 140, z / 140, 2);
+      const pm = smoothstep(0.08, 0.18, p) * (ponds - 0.2) * 1.25;
+      if (pm > 0.01) {
+        const level = h + 0.6;
+        h = lerp(h, level - 1.6, pm);
+        if (pm > 0.3) out.water = Math.max(out.water, level);
+      }
+    }
+
+    // --- Small detail ------------------------------------------------------------
+    h += this.detail.fbm(x / 90, z / 90, 3) * (2.0 + 7 * relief) * land;
 
     out.h = h;
     return out;
