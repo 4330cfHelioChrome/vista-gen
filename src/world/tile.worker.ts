@@ -5,6 +5,6 @@ import { buildTile, type TileRequest } from './tileBuilder.ts';
 self.onmessage = (e: MessageEvent<{ id: number; req: TileRequest }>) => {
   const { id, req } = e.data;
   const d = buildTile(req);
-  const bufs = [d.positions, d.normals, d.ground, d.rock, d.params, d.morph, d.index, d.waterPos, d.waterIndex, d.waterData, d.flora, d.impostors, d.grass, d.flowers];
+  const bufs = [d.positions, d.normals, d.ground, d.rock, d.params, d.patch, d.foliage, d.morph, d.index, d.waterPos, d.waterIndex, d.waterData, d.flora, d.impostors, d.grass, d.flowers];
   (self as unknown as Worker).postMessage({ id, data: d }, bufs.map((b) => b.buffer) as Transferable[]);
 };
