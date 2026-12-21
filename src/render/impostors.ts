@@ -85,15 +85,19 @@ export class Impostors {
       }
     }
     const fill = new Array(n).fill(0);
-    const m4 = new THREE.Matrix4(), c = new THREE.Color();
+    const mats = this.meshes.map((m) => m.instanceMatrix.array as Float32Array);
+    const cols = this.meshes.map((m) => m.instanceColor!.array as Float32Array);
     for (const l of lists) {
       for (let i = 0; i < l.length; i += S) {
-        const t = l[i], s = l[i + 4];
-        m4.makeScale(s, s, s).setPosition(l[i + 1], l[i + 2] - 1, l[i + 3]);
-        const k = fill[t]++;
-        this.meshes[t].setMatrixAt(k, m4);
+        // Uniform scale + translation, written straight into the instance buffers.
+        const t = l[i], s = l[i + 4], k = fill[t]++;
+        const M = mats[t], o = k * 16;
+        M.fill(0, o, o + 16);
+        M[o] = s; M[o + 5] = s; M[o + 10] = s;
+        M[o + 12] = l[i + 1]; M[o + 13] = l[i + 2] - 1; M[o + 14] = l[i + 3]; M[o + 15] = 1;
         // Crowns seen from afar are darker than their leaves (self-shadowing).
-        this.meshes[t].setColorAt(k, c.setRGB(l[i + 5] * 0.7, l[i + 6] * 0.7, l[i + 7] * 0.7));
+        const C = cols[t], c = k * 3;
+        C[c] = l[i + 5] * 0.7; C[c + 1] = l[i + 6] * 0.7; C[c + 2] = l[i + 7] * 0.7;
       }
     }
     for (let t = 0; t < n; t++) {
