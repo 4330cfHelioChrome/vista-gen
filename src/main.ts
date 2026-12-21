@@ -79,8 +79,9 @@ remember(terrainMat);
 const vegetation = new Vegetation(true);
 const farVegetation = new Vegetation(false, vegetation.material);
 remember(vegetation.material);
-const water = new Water(() => {});
-remember(water.mesh.material as THREE.Material);
+const water = new Water();
+remember(water.material);
+remember(water.inlandMaterial);
 const grass = new Grass('grass');
 const flowers = new Grass('flowers', grass.material);
 remember(grass.material);
@@ -88,15 +89,17 @@ const impostors = new Impostors();
 makeCSM('medium');
 setupCSM(terrainMat);
 setupCSM(vegetation.material);
-setupCSM(water.mesh.material as THREE.Material);
+setupCSM(water.material);
+setupCSM(water.inlandMaterial);
 setupCSM(grass.material);
 
-const terrain = new Terrain(terrainMat, water.material, { vegetation, farVegetation, grass, flowers, impostors });
+const terrain = new Terrain(terrainMat, water.inlandMaterial, { vegetation, farVegetation, grass, flowers, impostors });
 scene.add(terrain.group, vegetation.group, farVegetation.group, grass.mesh, flowers.mesh, impostors.group, water.mesh);
 const sky = new SkySystem(renderer, scene);
 const controls = new FlyControls(camera, canvas);
 
 let world = new World(0);
+let worldVersion = 0;
 const sample = makeSample();
 let seedText = '';
 
@@ -138,6 +141,7 @@ function setSeed(text: string, keepPosition = false): void {
   $<HTMLInputElement>('seed').value = seedText;
   const s = hashSeed(seedText);
   world = new World(s);
+  worldVersion++;
   terrain.setSeed(s);
   if (!keepPosition) findSpawn();
 }
@@ -241,7 +245,7 @@ const zone: Zones = { sub: 0, alp: 0, scree: 0, snow: 0 };
 /** Name of the place under the camera: landforms and altitude zones override the climate biome. */
 function describe(): string {
   const s = sample;
-  if (s.water > s.h) return s.lake > 0.2 ? 'Lake' : s.river > 0.1 ? 'River' : 'Pond';
+  if (s.water > s.h) return s.lake > 0.2 ? 'Lake' : s.river > 0.1 ? (Math.hypot(s.fx, s.fz) > 3 ? 'Rapids' : 'River') : 'Pond';
   if (s.h < 0) return s.h < -120 ? 'Deep ocean' : s.h < -25 ? 'Ocean' : s.karst > 0.2 ? 'Karst bay' : 'Shallows';
   if (s.volcano > 0.85) return 'Volcano crater';
   if (s.volcano > 0.2) return 'Volcano';
@@ -274,7 +278,7 @@ function frame(): void {
   terrain.update(p, above, controls.velocity, dt);
   atmo.uSplitK.value = terrain.splitK;
   atmo.uFloraDist.value = terrain.floraDistance;
-  water.update(camera);
+  water.update(camera, groundAt, worldVersion);
   sky.update(dt, camera, scene, csm);
   csm?.update();
 
