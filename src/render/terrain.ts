@@ -27,7 +27,7 @@ interface Want { key: string; x: number; z: number; size: number; dist: number }
 const overlaps = (a: { x: number; z: number; size: number }, b: { x: number; z: number; size: number }) =>
   a.x < b.x + b.size && b.x < a.x + a.size && a.z < b.z + b.size && b.z < a.z + a.size;
 
-export interface Renderers { vegetation: Vegetation; farVegetation: Vegetation; grass: Grass; flowers: Grass; impostors: Impostors }
+export interface Renderers { vegetation: Vegetation; midVegetation: Vegetation; farVegetation: Vegetation; grass: Grass; flowers: Grass; impostors: Impostors }
 
 /**
  * Quadtree level-of-detail terrain, built after LoD mods like Voxy and Distant Horizons:
@@ -48,9 +48,11 @@ export class Terrain {
   private cam = new THREE.Vector3();
   private aboveGround = 0;
   private floraDirty = false;
-  private keys = { flora: '', far: '', grass: '', imp: '' };
+  private keys = { flora: '', mid: '', far: '', grass: '', imp: '' };
   /** Trees on tiles closer than this cast shadows. */
-  shadowRange = 700;
+  shadowRange = 520;
+  /** Plants within this distance get the full-detail models; beyond, lighter ones. */
+  detailRange = 200;
   private prefetchTimer = 0;
   seed = 0;
   /** Meters. */
@@ -76,8 +78,8 @@ export class Terrain {
     this.cache.clear();
     this.prefetching.clear();
     this.lastPos.set(Infinity, 0, 0);
-    this.r.vegetation.rebuild([]); this.r.farVegetation.rebuild([]); this.r.grass.rebuild([]); this.r.flowers.rebuild([]); this.r.impostors.rebuild([]);
-    this.keys = { flora: '', far: '', grass: '', imp: '' };
+    this.r.vegetation.rebuild([]); this.r.midVegetation.rebuild([]); this.r.farVegetation.rebuild([]); this.r.grass.rebuild([]); this.r.flowers.rebuild([]); this.r.impostors.rebuild([]);
+    this.keys = { flora: '', mid: '', far: '', grass: '', imp: '' };
   }
 
   /** Force the next update to recompute the tile set (after settings change). */
@@ -187,6 +189,8 @@ export class Terrain {
     g.setAttribute('ground', new THREE.BufferAttribute(d.ground, 3));
     g.setAttribute('rock', new THREE.BufferAttribute(d.rock, 3));
     g.setAttribute('params', new THREE.BufferAttribute(d.params, 4));
+    g.setAttribute('groundPatch', new THREE.BufferAttribute(d.patch, 4));
+    g.setAttribute('foliage', new THREE.BufferAttribute(d.foliage, 3));
     g.setAttribute('morph', new THREE.BufferAttribute(d.morph, 3));
     g.setIndex(new THREE.BufferAttribute(d.index, 1));
     g.boundingBox = new THREE.Box3(new THREE.Vector3(0, d.minY - 50, 0), new THREE.Vector3(t.size, d.maxY + 50, t.size));
@@ -253,13 +257,15 @@ export class Terrain {
       return dx * dx + dz * dz < r * r;
     };
     const allFlora = vis.filter((t) => t.data!.flora.length);
-    const flora = allFlora.filter((t) => within(t, this.shadowRange));
+    const flora = allFlora.filter((t) => within(t, this.detailRange));
+    const mid = allFlora.filter((t) => !within(t, this.detailRange) && within(t, this.shadowRange));
     const far = allFlora.filter((t) => !within(t, this.shadowRange));
     const grass = vis.filter((t) => (t.data!.grass.length || t.data!.flowers.length) && within(t, this.grassRange));
     const imp = vis.filter((t) => t.data!.impostors.length);
     const key = (l: Tile[]) => l.map((t) => t.key).sort().join('|');
-    const kf = key(flora), kr = key(far), kg = key(grass), ki = key(imp);
+    const kf = key(flora), km = key(mid), kr = key(far), kg = key(grass), ki = key(imp);
     if (kf !== this.keys.flora) { this.keys.flora = kf; this.r.vegetation.rebuild(flora.map((t) => t.data!.flora)); }
+    if (km !== this.keys.mid) { this.keys.mid = km; this.r.midVegetation.rebuild(mid.map((t) => t.data!.flora)); }
     if (kr !== this.keys.far) { this.keys.far = kr; this.r.farVegetation.rebuild(far.map((t) => t.data!.flora)); }
     if (kg !== this.keys.grass) {
       this.keys.grass = kg;
