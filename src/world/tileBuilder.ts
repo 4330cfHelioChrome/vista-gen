@@ -20,7 +20,7 @@ export const IMPOSTOR_CELL = 24;
 export const GRASS_MAX_TILE = 128;
 export const GRASS_CELL = 1.1;
 
-export const FLORA_STRIDE = 13;
+export const FLORA_STRIDE = 20;
 export const IMPOSTOR_STRIDE = 8;
 
 export interface TileRequest {
@@ -50,7 +50,11 @@ export interface TileData {
   waterIndex: Uint32Array;
   /** Per water vertex: current x, current z (m/s) and water depth (m). */
   waterData: Float32Array;
-  /** Per plant, FLORA_STRIDE floats: species, variant, x, y, z, height scale, width scale, rotation, lean x, lean z, leaf tint r, g, b. */
+  /**
+   * Per plant, FLORA_STRIDE floats: model key (species * VARIANTS + variant), its instance
+   * matrix (16, column-major, ready for the GPU) and leaf tint r, g, b. Sorted by key.
+   * Matrices are composed here in the worker so the main thread only copies them.
+   */
   flora: Float32Array;
   /** Per impostor, IMPOSTOR_STRIDE floats: shape, x, y, z, scale, r, g, b (linear crown color). */
   impostors: Float32Array;
@@ -148,6 +152,24 @@ export function buildTile(req: TileRequest): TileData {
         WATER[v] = s.water > s.h - 0.01 && Number.isFinite(s.water) ? s.water : -1e9;
         FX[v] = s.fx; FZ[v] = s.fz;
       }
+    }
+  }
+
+  // Never let a lake / river surface stand above a neighboring dry bank (it would look
+  // like a floating slab): lower it to just under the lowest dry neighbor.
+  {
+    const W0 = WATER.slice();
+    for (let j = 0; j <= R; j++) for (let i = 0; i <= R; i++) {
+      const v = j * (R + 1) + i;
+      if (W0[v] < -1e8) continue;
+      let lim = W0[v];
+      for (let dj = -1; dj <= 1; dj++) for (let di = -1; di <= 1; di++) {
+        const ii = i + di, jj = j + dj;
+        if (ii < 0 || jj < 0 || ii > R || jj > R || W0[jj * (R + 1) + ii] > -1e8) continue;
+        lim = Math.min(lim, H[(jj + 1) * G + ii + 1] - 0.25);
+      }
+      const hv = H[(j + 1) * G + i + 1];
+      WATER[v] = lim > hv + 0.02 ? lim : -1e9;
     }
   }
 
@@ -453,11 +475,50 @@ function placeFlora(req: TileRequest, g: Grid): Float32Array {
       leafTint(type, g.foliage, v, 0.85 + 0.3 * hash2(gx, gz, req.seed + 10), tint);
       // Hue drift per tree: some a touch warmer, some cooler.
       const hue = (hash2(gx, gz, req.seed + 11) - 0.5) * 0.16;
-      out.push(type, Math.floor(hash2(gx, gz, req.seed + 5) * VARIANTS), px, h, pz, hs, ws, hash2(gx, gz, req.seed + 4) * Math.PI * 2,
+      out.push(type * VARIANTS + Math.floor(hash2(gx, gz, req.seed + 5) * VARIANTS), px, h, pz, hs, ws, hash2(gx, gz, req.seed + 4) * Math.PI * 2,
         lx, lz, tint[0] * (1 + hue), tint[1], tint[2] * (1 - hue));
     }
   }
-  return new Float32Array(out);
+  return packFlora(out);
+}
+
+const RAW = 12; // key, x, y, z, height, width, rotation, lean x, lean z, r, g, b
+
+/** Sort plants by model and compose their instance matrices (same math as THREE.Matrix4.compose). */
+function packFlora(raw: number[]): Float32Array {
+  const n = raw.length / RAW;
+  const order = Array.from({ length: n }, (_, i) => i).sort((a, b) => raw[a * RAW] - raw[b * RAW]);
+  const out = new Float32Array(n * FLORA_STRIDE);
+  let o = 0;
+  for (const i of order) {
+    const b = i * RAW;
+    const hs = raw[b + 4], ws = raw[b + 5], rot = raw[b + 6], lx = raw[b + 7], lz = raw[b + 8];
+    // Yaw about y, then lean about the horizontal axis perpendicular to (lx, lz).
+    const sy = Math.sin(rot / 2), cy = Math.cos(rot / 2);
+    let qx = 0, qy = sy, qz = 0, qw = cy;
+    const ang = Math.min(Math.hypot(lx, lz), 0.9);
+    if (ang > 1e-4) {
+      const al = Math.hypot(lz, lx), ax = lz / al, az = -lx / al;
+      const st = Math.sin(ang / 2), ct = Math.cos(ang / 2);
+      const tx = ax * st, tz = az * st, tw = ct; // tilt quaternion (tx, 0, tz, tw)
+      // q = tilt * yaw
+      qx = tw * 0 + tx * cy + 0 * 0 - tz * sy;
+      qy = tw * sy + 0 * cy + tz * 0 - tx * 0;
+      qz = tw * 0 + tz * cy + tx * sy - 0 * 0;
+      qw = tw * cy - tx * 0 - 0 * sy - tz * 0;
+    }
+    const x2 = qx + qx, y2 = qy + qy, z2 = qz + qz;
+    const xx = qx * x2, xy = qx * y2, xz = qx * z2, yy = qy * y2, yz = qy * z2, zz = qz * z2;
+    const wx = qw * x2, wy = qw * y2, wz = qw * z2;
+    out[o] = raw[b];
+    out[o + 1] = (1 - (yy + zz)) * ws; out[o + 2] = (xy + wz) * ws; out[o + 3] = (xz - wy) * ws; out[o + 4] = 0;
+    out[o + 5] = (xy - wz) * hs; out[o + 6] = (1 - (xx + zz)) * hs; out[o + 7] = (yz + wx) * hs; out[o + 8] = 0;
+    out[o + 9] = (xz + wy) * ws; out[o + 10] = (yz - wx) * ws; out[o + 11] = (1 - (xx + yy)) * ws; out[o + 12] = 0;
+    out[o + 13] = raw[b + 1]; out[o + 14] = raw[b + 2] - 0.15; out[o + 15] = raw[b + 3]; out[o + 16] = 1;
+    out[o + 17] = raw[b + 9]; out[o + 18] = raw[b + 10]; out[o + 19] = raw[b + 11];
+    o += FLORA_STRIDE;
+  }
+  return out;
 }
 
 /**
