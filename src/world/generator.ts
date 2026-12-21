@@ -3,7 +3,7 @@ import { BIOMES, biomeWeights } from './biomes.ts';
 
 export const SEA_LEVEL = 0;
 /** Bump when generation changes, so cached tiles from older versions are not reused. */
-export const GENERATOR_VERSION = 2;
+export const GENERATOR_VERSION = 3;
 
 export interface Sample {
   /** Terrain height in meters (sea level = 0). */
@@ -29,12 +29,15 @@ export interface Sample {
   volcano: number;
   /** 0..1 lake basin. */
   lake: number;
+  /** River current (m/s, world x / z); 0 for still water. */
+  fx: number;
+  fz: number;
 }
 
 export function makeSample(): Sample {
   return {
     h: 0, water: -Infinity, t: 0, m: 0, w: new Float32Array(BIOMES.length), biome: 0,
-    land: 0, river: 0, mountain: 0, karst: 0, volcano: 0, lake: 0,
+    land: 0, river: 0, mountain: 0, karst: 0, volcano: 0, lake: 0, fx: 0, fz: 0,
   };
 }
 
@@ -80,7 +83,7 @@ export class World {
   private cont: Noise; private cont2: Noise; private eros: Noise; private weird: Noise; private spine: Noise;
   private ridge: Noise; private smooth: Noise; private hill: Noise;
   private temp: Noise; private moist: Noise; private warp: Noise; private river: Noise; private riverRegion: Noise;
-  private detail: Noise; private dune: Noise; private mesa: Noise; private karstN: Noise; private lakeN: Noise;
+  private detail: Noise; private dune: Noise; private mesa: Noise; private karstN: Noise; private lakeN: Noise; private variant: Noise;
   private cell: Cell = { d: 0, cx: 0, cz: 0, px: 0, pz: 0 };
 
   constructor(seed: string | number) {
@@ -90,7 +93,7 @@ export class World {
     this.cont = n(1); this.cont2 = n(2); this.eros = n(3); this.weird = n(4); this.spine = n(5);
     this.ridge = n(6); this.smooth = n(7); this.hill = n(8); this.temp = n(9); this.moist = n(10);
     this.warp = n(11); this.river = n(12); this.riverRegion = n(13); this.detail = n(14); this.dune = n(15);
-    this.mesa = n(16); this.karstN = n(17); this.lakeN = n(18);
+    this.mesa = n(16); this.karstN = n(17); this.lakeN = n(18); this.variant = n(19);
   }
 
   sample(x: number, z: number, out: Sample): Sample {
@@ -101,8 +104,9 @@ export class World {
     // --- Climate --------------------------------------------------------------
     const t = clamp(0.5 + this.temp.fbm(wx / 52000, wz / 52000, 3) * 1.25 + this.temp.at(x / 7000, z / 7000) * 0.04, 0, 1);
     const m = clamp(0.5 + this.moist.fbm(wx / 40000 + 9, wz / 40000 - 4, 3) * 1.25 + this.moist.at(x / 6000, z / 6000) * 0.04, 0, 1);
+    const v = clamp(0.5 + this.variant.fbm(wx / 21000 - 17, wz / 21000 + 31, 3) * 1.2, 0, 1);
     out.t = t; out.m = m;
-    out.biome = biomeWeights(t, m, out.w);
+    out.biome = biomeWeights(t, m, v, out.w);
     let dunes = 0, mesa = 0, flatten = 0, hills = 0, ponds = 0;
     for (let i = 0; i < BIOMES.length; i++) {
       const wi = out.w[i];
@@ -206,20 +210,24 @@ export class World {
     }
 
     // --- Rivers: rarer, carving valleys through high ground -------------------
-    out.river = 0;
+    out.river = 0; out.fx = 0; out.fz = 0;
     const region = smoothstep(-0.15, 0.15, this.riverRegion.fbm(wx / 45000, wz / 45000, 2));
     if (region > 0.01 && c > -0.05) {
-      const rx = wx + this.warp.at(x / 1700, z / 1700) * 350, rz = wz + this.warp.at(x / 1700 + 7, z / 1700) * 350;
-      const rv = Math.abs(this.river.fbm(rx / 16000, rz / 16000, 4));
+      const rs = this.riverValue(x, z, wx, wz);
+      const rv = Math.abs(rs);
       const valley = (1 - smoothstep(0.0, 0.07, rv)) * region;
       if (valley > 0.001) {
-        const level = Math.max(1.2, base + 8 + relief * 380);
+        const rawLevel = base + 8 + relief * 380;
+        const level = Math.max(1.2, rawLevel);
         const channel = (1 - smoothstep(0.0022, 0.0055, rv)) * region;
         if (h > level) h = lerp(h, level + (h - level) * 0.22, Math.pow(valley, 1.3));
         const bed = level - 2 - 4 * channel;
         h = lerp(h, Math.min(h, bed), channel);
         out.river = channel;
-        if (channel > 0.12 && level > 0.8) out.water = Math.max(out.water, level);
+        if (channel > 0.12 && level > 0.8) {
+          out.water = Math.max(out.water, level);
+          this.riverFlow(x, z, rs, rawLevel, out);
+        }
       }
     }
 
@@ -239,6 +247,43 @@ export class World {
 
     out.h = h;
     return out;
+  }
+
+  /** Signed river noise: the channel runs along its zero line. */
+  private riverValue(x: number, z: number, wx: number, wz: number): number {
+    const rx = wx + this.warp.at(x / 1700, z / 1700) * 350, rz = wz + this.warp.at(x / 1700 + 7, z / 1700) * 350;
+    return this.river.fbm(rx / 16000, rz / 16000, 4);
+  }
+
+  /** River water level before clamping, and the signed river noise, at any point (used for flow gradients). */
+  private riverAt(x: number, z: number): [number, number] {
+    const wx = x + this.warp.fbm(x / 14000, z / 14000, 3) * 3500;
+    const wz = z + this.warp.fbm(x / 14000 + 50, z / 14000 + 50, 3) * 3500;
+    const c = this.cont.fbm(wx / 90000, wz / 90000, 5) * 1.7 + 0.2 + this.cont2.fbm(wx / 21000, wz / 21000, 4) * 0.33;
+    const e = this.eros.fbm(wx / 30000, wz / 30000, 4) * 1.5;
+    const sp = 1 - Math.abs(this.spine.fbm(wx / 34000, wz / 34000, 3)) * 2.2;
+    const relief = RELIEF(e) * (0.25 + 0.75 * smoothstep(0.0, 0.85, sp)) * smoothstep(-0.04, 0.14, c);
+    return [COAST(c) + 8 + relief * 380, this.riverValue(x, z, wx, wz)];
+  }
+
+  /**
+   * Current along the channel: the channel direction is the zero line of the river
+   * noise (perpendicular to its gradient); it flows towards the lower water level.
+   * Speed grows with the slope of the water surface (rapids in the mountains).
+   */
+  private riverFlow(x: number, z: number, rs: number, level: number, out: Sample): void {
+    const e = 24;
+    const [lx, sx] = this.riverAt(x + e, z);
+    const [lz, sz] = this.riverAt(x, z + e);
+    const gx = (sx - rs) / e, gz = (sz - rs) / e;
+    let tx = -gz, tz = gx;
+    const tl = Math.hypot(tx, tz) || 1;
+    tx /= tl; tz /= tl;
+    const dlx = (lx - level) / e, dlz = (lz - level) / e;
+    const down = -(tx * dlx + tz * dlz);
+    if (down < 0) { tx = -tx; tz = -tz; }
+    const speed = clamp(0.7 + Math.abs(down) * 160, 0.7, 4.5);
+    out.fx = tx * speed; out.fz = tz * speed;
   }
 
   private _tmp = makeSample();
