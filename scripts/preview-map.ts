@@ -6,7 +6,7 @@
 import { deflateSync } from 'node:zlib';
 import { writeFileSync } from 'node:fs';
 import { World, makeSample } from '../src/world/generator.ts';
-import { BIOMES, hexToLinear } from '../src/world/biomes.ts';
+import { BIOMES, BIOME_GROUND } from '../src/world/biomes.ts';
 
 const seed = process.argv[2] ?? 'vista';
 const km = Number(process.argv[3] ?? 80);
@@ -26,7 +26,7 @@ for (let j = 0; j < N; j++) for (let i = 0; i < N; i++) {
   minH = Math.min(minH, s.h); maxH = Math.max(maxH, s.h);
   let r = 0, g = 0, b = 0;
   for (let k = 0; k < BIOMES.length; k++) {
-    const c = hexToLinear(BIOMES[k].ground);
+    const c = BIOME_GROUND[k];
     r += c[0] * s.w[k]; g += c[1] * s.w[k]; b += c[2] * s.w[k];
   }
   if (s.water > s.h) { r = 0.05; g = 0.25; b = 0.45; } else if (s.volcano > 0.3) { r = g = b = 0.12; }
