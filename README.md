@@ -22,28 +22,50 @@ realistic terrain.
 - **Large climate regions** (~50 km), so biomes are big and coherent.
 
 ### Biomes (inspired by Still Life)
-- **44 biomes**, picked by temperature, moisture and a slow *variant* noise, so one climate
+- **64 biomes**, picked by temperature, moisture and a slow *variant* noise, so one climate
   region can hold different sub-biomes (Still Life-style regional variants):
-  - *Polar*: ice plains, glacier fields, polar desert, tundra, lichen tundra, snowy taiga, snowy
-    birch grove.
-  - *Boreal*: taiga, old-growth taiga (ferns, fallen logs), muskeg bog, cold steppe, juniper
-    steppe, highland moor (heather).
-  - *Temperate*: mixed forest, aspen grove (golden), temperate rainforest (giant redwoods),
-    autumn maple forest, meadow, flower fields, plains, tallgrass prairie, woodland, deciduous
-    forest, cherry grove, birch forest, fen (reeds).
-  - *Warm*: swamp, mangrove swamp, Mediterranean, lavender hills, shrubland, savanna, baobab
-    savanna, seasonal forest, bamboo forest, rainforest, jungle hills.
-  - *Arid*: desert, dune sea, Joshua tree desert, salt flats, badlands, wooded badlands, red
-    rock canyons.
-  All are blended smoothly; each biome also shapes the terrain (dunes, mesas, flat bogs, hills).
-- **Altitude zones** on top: subalpine forest (stunted conifers) -> alpine meadow (flowers, no
-  trees) -> stony peaks (scree) -> snow / glacier. Plus volcanic basalt and ash, limestone karst,
-  beaches, stony shores, river and lake banks.
-- **Dense, simple vegetation**: 28 plant/rock types (pine, spruce, snowy pine, redwood, oak,
-  birch, aspen, maple, cherry, willow, cypress, olive, acacia, baobab, palm, bamboo, mangrove,
-  jungle giant, Joshua tree, juniper, dead tree, cactus, bush, heather, fern, reeds, fallen log,
-  boulder), grass and flowers colored per biome; reeds grow along wet banks. Distant forests
-  keep their color (autumn, blossom, golden, giant conifer impostors).
+  - *Polar*: ice sheet, polar desert, frozen tundra, lush tundra (red shrubs), wooded tundra,
+    snowy taiga, frozen taiga, snowy birch grove.
+  - *Boreal*: evergreen taiga, larch taiga (golden larches), pine taiga, muskeg, bog (red-brown
+    peat and heather), cold steppe, aspen parkland, highland moor, cold desert, shrub steppe.
+  - *Temperate*: spruce-fir forest, coniferous woodlands, birch forest, mixed wood forest,
+    temperate forest, old-growth forest, autumn maple forest, temperate rainforest, redwood
+    grove, montane meadow, flower fields, prairie (yellow grass), wooded prairie, lush plains,
+    fen, temperate marsh, cherry grove, pine woods, warm temperate woodlands, humid subtropical
+    woods, bayou (bald cypresses), swamp.
+  - *Mediterranean*: forest, shrubland, lavender hills, steppe.
+  - *Tropical*: savanna, wooded savanna, baobab savanna, tropical dry forest, thorn forest,
+    humid savanna, monsoon forest, bamboo forest, tropical rainforest, old-growth rainforest,
+    jungle hills, mangrove swamp.
+  - *Arid*: desert, dune sea, Joshua tree desert, yucca scrubland, salt flats, badlands, wooded
+    badlands, red rock canyons.
+- **Every biome has its own look**: its own grass color, its own **foliage color** (the same
+  oak is deep green in a rainforest, olive in dry woods, orange in an autumn forest), **ground
+  patches** (podzol, coarse dirt, peat, moss, needle and leaf litter, red earth) and its own
+  **mix of tree species**. All are blended smoothly; each biome also shapes the terrain (dunes,
+  mesas, flat bogs, hills).
+- **Altitude zones** on top: subalpine forest (stunted spruce and fir) -> alpine meadow (flowers,
+  no trees) -> stony peaks (scree) -> snow / glacier. Plus volcanic basalt and ash, limestone
+  karst, beaches, stony shores, river and lake banks.
+
+### Trees (procedural)
+- **41 plant species grown by an algorithm** (`src/render/treeGen.ts`), not hand-made meshes:
+  spruce, fir, Douglas fir, Scots pine, ponderosa pine, larch, redwood, cedar, cypress, bald
+  cypress, snowy spruce, oak, old oak, beech, birch, aspen, maple, linden, willow, live oak,
+  olive, cherry, acacia, baobab, palm, kapok, mahogany, mangrove, bamboo, Joshua tree, dead
+  tree, bush, juniper, fern, reeds, heather, fallen log, cactus, boulder, yucca, dry bush.
+  - Conifers: a wandering stem with whorls of drooping, jagged needle tiers.
+  - Broadleaf trees: a trunk that forks or keeps a leader, branches in golden-angle order that
+    bend under gravity and fork again, leaf clumps at the tips with crown-shaped shading.
+  - Palms, bamboo, ferns, reeds, cacti and rocks have their own growth rules.
+- **No two trees look the same**: 6 grown variants per species, and every placed tree has its
+  own height, width, rotation, lean (downhill on slopes) and leaf tint.
+- **Natural placement**: a stand-density noise forms groves and clearings; each species grows
+  in clumps; trees are smaller at forest edges and near the tree line; undergrowth thickens at
+  stand edges; reeds grow along wet banks.
+- **Three detail rings**: full models with shadows within ~200 m, lighter models with shadows
+  up to ~520 m, then a trunk + crown solid shaped like the species (~20 triangles) without
+  shadows; beyond, distant forests are low-poly impostors that keep each species' crown color.
 
 ### Level of detail (inspired by Voxy, Distant Horizons, DH SeedGen and Voxygen)
 - **Quadtree LOD from 128 m to 32 km tiles**, view distance up to **128 km**.
@@ -118,7 +140,8 @@ index.html                 UI markup (panel, info box)
 src/main.ts                Renderer, post-processing, shadows, UI wiring, main loop
 src/style.css              UI styles
 src/world/noise.ts         Seeded PRNG, simplex fBm / ridged noise helpers
-src/world/biomes.ts        Biome table (climate center, colors, vegetation, terrain shaping)
+src/world/biomes.ts        Biome table (climate center, grass / foliage / patch colors, species mix, terrain shaping)
+src/world/species.ts       Plant species table (kind, leaf color, foliage tint, impostor shape)
 src/world/generator.ts     Height + climate function: continents, mountains, rivers, dunes, mesas
 src/world/tileBuilder.ts   Builds one terrain tile mesh + vegetation instances
 src/world/tile.worker.ts   Web Worker entry that runs tileBuilder off the main thread
@@ -128,7 +151,8 @@ src/render/terrainMaterial.ts  Terrain shader: detail noise, rock, snow, strata,
 src/render/atmosphere.ts   Shared uniforms + shader patch: fog, earth curvature
 src/render/sky.ts          Sky, sun/moon light, stars, environment (IBL) capture
 src/render/water.ts        Sea waves, river flow, water optics (Photon-based), seabed depth field
-src/render/vegetation.ts   Procedural tree/rock models drawn with GPU instancing
+src/render/treeGen.ts      Procedural plant generator (skeleton growth, foliage, bark)
+src/render/vegetation.ts   Draws the plants with GPU instancing (per-tree size, lean, leaf tint)
 src/render/impostors.ts    Low-poly distant tree impostors
 src/render/grass.ts        Instanced grass tufts and flowers near the camera
 src/controls/flyControls.ts  Free-flight camera
@@ -169,7 +193,10 @@ normals from `include/surface/water_normal.glsl`, the water absorption / scatter
 constants from `include/fog/simple_fog.glsl` and `settings.glsl`), ported from GLSL for
 Minecraft to WebGL. Photon's license is included in
 [`licenses/PHOTON_LICENSE.txt`](licenses/PHOTON_LICENSE.txt). Complementary and Bliss shaders
-were looked at for reference only; no code from them is used.
+were looked at for reference only; no code from them is used. For the v0.5 biomes, the
+Still Life datapack was studied for its design (which biomes exist, how they differ in grass /
+foliage color, ground patches and tree mixes); none of its files or code are used, and all
+values and the tree generator are our own.
 
 ## Deployment (GitHub Pages)
 
@@ -179,6 +206,11 @@ GitHub Actions**.
 
 ## Changelog
 
+- **v0.5** - Biomes rebuilt after studying Still Life: 64 biomes, each with its own grass and
+  foliage colors, ground patches and tree species mix. Trees are now grown procedurally (41
+  species, 6 variants each) with per-tree height, width, lean and leaf tint, placed naturally
+  in groves, clearings and species clumps. Near / mid / far detail rings; impostors colored per
+  species and biome.
 - **v0.4** - Ocean waves (Gerstner swell, surf, crest and shore foam) and flowing rivers
   (currents from the generator, flow-map ripples and foam streaks); water optics, ripples and
   underwater absorption based on Photon Shaders, with caustics; 44 biomes (24 new, with a
