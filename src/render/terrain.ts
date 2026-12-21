@@ -50,16 +50,17 @@ export class Terrain {
   private floraDirty = false;
   private keys = { flora: '', mid: '', far: '', grass: '', imp: '' };
   /** Trees on tiles closer than this cast shadows. */
-  shadowRange = 520;
-  /** Plants within this distance get the full-detail models; beyond, lighter ones. */
-  detailRange = 200;
+  /** Plants within this distance get full models and cast shadows (set by the quality preset). */
+  detailRange = 180;
+  /** Up to here: lighter models without shadows; beyond: trunk + crown solids. */
+  midRange = 420;
   private prefetchTimer = 0;
   seed = 0;
   /** Meters. */
   viewDistance = 32000;
   /** Split factor: a tile splits when the camera is closer than size * splitK. */
   splitK = 1.6;
-  shadowMaxSize = 1024;
+  shadowMaxSize = 512;
   /** Grass is uploaded only for tiles closer than this (meters). */
   grassRange = 190;
 
@@ -258,8 +259,8 @@ export class Terrain {
     };
     const allFlora = vis.filter((t) => t.data!.flora.length);
     const flora = allFlora.filter((t) => within(t, this.detailRange));
-    const mid = allFlora.filter((t) => !within(t, this.detailRange) && within(t, this.shadowRange));
-    const far = allFlora.filter((t) => !within(t, this.shadowRange));
+    const mid = allFlora.filter((t) => !within(t, this.detailRange) && within(t, this.midRange));
+    const far = allFlora.filter((t) => !within(t, this.midRange));
     const grass = vis.filter((t) => (t.data!.grass.length || t.data!.flowers.length) && within(t, this.grassRange));
     const imp = vis.filter((t) => t.data!.impostors.length);
     const key = (l: Tile[]) => l.map((t) => t.key).sort().join('|');
