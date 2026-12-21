@@ -77,7 +77,8 @@ function remember(m: THREE.Material): void {
 const terrainMat = createTerrainMaterial();
 remember(terrainMat);
 const vegetation = new Vegetation(true, 0);
-const midVegetation = new Vegetation(true, 1, vegetation.material);
+// Only the near ring casts shadows: drawing every tree into each shadow cascade costs more than the view itself.
+const midVegetation = new Vegetation(false, 1, vegetation.material, undefined, 3);
 const farVegetation = new Vegetation(false, 2, vegetation.material, (s) => !FAR_SKIP.has(s), 2);
 remember(vegetation.material);
 const water = new Water();
@@ -171,7 +172,9 @@ $<HTMLSelectElement>('view-dist').onchange = (e) => {
 };
 function applyQuality(q: string): void {
   terrain.splitK = q === 'high' ? 2.2 : q === 'low' ? 1.2 : 1.6;
-  terrain.shadowMaxSize = q === 'low' ? 512 : 1024;
+  terrain.shadowMaxSize = q === 'high' ? 1024 : q === 'low' ? 256 : 512;
+  terrain.detailRange = q === 'high' ? 260 : q === 'low' ? 110 : 180;
+  terrain.midRange = q === 'high' ? 600 : q === 'low' ? 280 : 420;
   renderer.setPixelRatio(Math.min(window.devicePixelRatio, q === 'high' ? 2 : q === 'low' ? 1 : 1.5));
   resize();
   makeCSM(q);
