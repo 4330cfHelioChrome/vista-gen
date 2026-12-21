@@ -12,19 +12,19 @@ export function createTerrainMaterial(): THREE.MeshStandardMaterial {
   return patchMaterial(mat, {
     cacheKey: 'vg-terrain',
     vertexHeader: /* glsl */ `
-      attribute vec3 ground; attribute vec3 rock; attribute vec4 params; attribute vec2 morph;
-      varying vec3 vGround; varying vec3 vRock; varying vec4 vParams; varying vec3 vNormalW;`,
+      attribute vec3 ground; attribute vec3 rock; attribute vec4 params; attribute vec3 morph;
+      varying vec3 vGround; varying vec3 vRock; varying vec4 vParams; varying vec3 vNormalW; varying float vInlandLevel;`,
     // CDLOD geomorphing: as a tile nears the distance where it merges into its parent,
     // its in-between vertices slide onto the parent's surface, so LOD swaps don't pop.
     vertexBegin: /* glsl */ `
-      vGround = ground; vRock = rock; vParams = params; vNormalW = normal;
+      vGround = ground; vRock = rock; vParams = params; vNormalW = normal; vInlandLevel = morph.z;
       {
         vec3 vgWp = (modelMatrix * vec4(transformed, 1.0)).xyz;
         float vgS2 = morph.y * 2.0 * uSplitK;
         float vgMk = smoothstep(vgS2 * 0.7, vgS2 * 0.95, distance(vgWp, cameraPosition));
         transformed.y += morph.x * vgMk;
       }`,
-    fragmentHeader: /* glsl */ `varying vec3 vGround; varying vec3 vRock; varying vec4 vParams; varying vec3 vNormalW;`,
+    fragmentHeader: /* glsl */ `varying vec3 vGround; varying vec3 vRock; varying vec4 vParams; varying vec3 vNormalW; varying float vInlandLevel;`,
     colorFragment: /* glsl */ `
       vec3 vgN = normalize(vNormalW);
       float vgD = length(vWorldPos - cameraPosition);
@@ -60,6 +60,21 @@ export function createTerrainMaterial(): THREE.MeshStandardMaterial {
       float vgWave = sin(uTime * 0.9 + vgN3 * 25.0 + vgP.x * 0.05) * 0.35;
       float vgFoam = (1.0 - smoothstep(0.0, 0.55, abs(vgY + 0.15 - vgWave))) * smoothstep(0.35, 0.6, vgNoise(vgP * 0.45 + uTime * 0.25));
       vgCol = mix(vgCol, vec3(0.85, 0.9, 0.92), vgFoam * 0.85);
+      // Under water: caustics, then light absorbed on its way down to the bed and back
+      // up to the surface (two-way path through the water column).
+      float vgSeaD = max(-vWorldPos.y, 0.0);
+      float vgInD = max(vInlandLevel - vWorldPos.y, 0.0);
+      float vgWd = max(vgSeaD, vgInD);
+      if (vgWd > 0.02) {
+        vec2 vgC = vgP * 0.32 + vec2(uTime * 0.07, uTime * 0.05);
+        float vgCa = abs(vgNoise(vgC) - vgNoise(vgC * 1.7 + 3.1 - uTime * 0.04));
+        float vgCaustic = pow(1.0 - clamp(vgCa * 3.0, 0.0, 1.0), 5.0) * smoothstep(0.0, 0.6, vgWd) * exp(-vgWd * 0.08) * (1.0 - smoothstep(60.0, 400.0, vgD));
+        vgCol *= 1.0 + vgCaustic * 1.6 * max(uSunDir.y, 0.0);
+        vec3 vgAbs = vgSeaD >= vgInD ? VG_SEA_ABSORPTION : VG_LAKE_ABSORPTION;
+        vec3 vgV = normalize(cameraPosition - vWorldPos);
+        float vgPath = vgWd * (1.0 / max(uSunDir.y, 0.25) + 1.0 / max(vgV.y, 0.25));
+        vgCol *= exp(-vgWaterExtinction(vgAbs) * vgPath);
+      }
       diffuseColor.rgb = vgCol;
     `,
     normalFragment: /* glsl */ `
