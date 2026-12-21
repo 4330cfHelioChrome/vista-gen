@@ -38,6 +38,29 @@ float vgFbm(vec2 p) {
 `;
 
 /**
+ * Water optics, adapted from Photon Shaders by SixthSurge (include/fog/simple_fog.glsl,
+ * settings.glsl; see licenses/PHOTON_LICENSE.txt): per-channel absorption
+ * coefficients (1/m), a small scattering coefficient, and the multiple-scattering
+ * energy approximation 0.84a / (1 - 0.84a) for scattering albedo a.
+ */
+export const GLSL_WATER = /* glsl */ `
+const vec3 VG_SEA_ABSORPTION = vec3(0.39, 0.14, 0.07);
+// Inland water: Photon's biome water tint pushed towards a greener, darker forest lake.
+const vec3 VG_LAKE_ABSORPTION = vec3(0.36, 0.17, 0.12);
+const float VG_WATER_SCATTERING = 0.01;
+vec3 vgWaterExtinction(vec3 absorption) { return absorption + VG_WATER_SCATTERING; }
+vec3 vgMultipleScattering(vec3 absorption) {
+  vec3 a = VG_WATER_SCATTERING / vgWaterExtinction(absorption);
+  vec3 f = 0.84 * a;
+  return 1.0 + f / (1.0 - f);
+}
+float vgHG(float nu, float g) {
+  float gg = g * g;
+  return (0.25 / PI) * (1.0 - gg) / pow(1.0 + gg - 2.0 * g * nu, 1.5);
+}
+`;
+
+/**
  * Aerial perspective: exponential height fog whose color is the sky radiance
  * (from the PMREM environment map) in the same view direction, so distant
  * mountains melt into the actual sky color at any time of day.
@@ -58,7 +81,8 @@ const FOG_FRAGMENT = /* glsl */ `
     vec3 vgFd = normalize(vec3(vgDir.x, max(vgDir.y, 0.06), vgDir.z));
     vgSky = textureLod(envMap, envMapRotation * vgFd, roughnessToMip(0.35)).rgb;
   #endif
-  gl_FragColor.rgb = mix(gl_FragColor.rgb, vgSky, clamp(vgFog, 0.0, 1.0));
+  vgFogAmount = clamp(vgFog, 0.0, 1.0);
+  gl_FragColor.rgb = mix(gl_FragColor.rgb, vgSky, vgFogAmount);
 }
 `;
 
@@ -118,7 +142,9 @@ export function patchMaterial<T extends THREE.Material>(mat: T, o: PatchOptions)
         varying vec3 vWorldPos;
         uniform float uTime; uniform vec3 uSunDir; uniform float uFogDensity; uniform float uFogFalloff;
         uniform float uFloraDist; uniform float uNight;
+        float vgFogAmount = 0.0;
         ${GLSL_NOISE}
+        ${GLSL_WATER}
         ${o.fragmentHeader ?? ''}`,
       )
       .replace('#include <fog_fragment>', FOG_FRAGMENT);
