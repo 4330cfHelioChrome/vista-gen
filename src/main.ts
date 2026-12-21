@@ -11,7 +11,7 @@ import { hashSeed } from './world/noise.ts';
 import { atmo } from './render/atmosphere.ts';
 import { createTerrainMaterial } from './render/terrainMaterial.ts';
 import { Terrain } from './render/terrain.ts';
-import { Vegetation } from './render/vegetation.ts';
+import { Vegetation, FAR_SKIP } from './render/vegetation.ts';
 import { Water } from './render/water.ts';
 import { Grass } from './render/grass.ts';
 import { Impostors } from './render/impostors.ts';
@@ -76,8 +76,9 @@ function remember(m: THREE.Material): void {
 // ---------------------------------------------------------------- world
 const terrainMat = createTerrainMaterial();
 remember(terrainMat);
-const vegetation = new Vegetation(true);
-const farVegetation = new Vegetation(false, vegetation.material);
+const vegetation = new Vegetation(true, 0);
+const midVegetation = new Vegetation(true, 1, vegetation.material);
+const farVegetation = new Vegetation(false, 2, vegetation.material, (s) => !FAR_SKIP.has(s), 2);
 remember(vegetation.material);
 const water = new Water();
 remember(water.material);
@@ -93,8 +94,8 @@ setupCSM(water.material);
 setupCSM(water.inlandMaterial);
 setupCSM(grass.material);
 
-const terrain = new Terrain(terrainMat, water.inlandMaterial, { vegetation, farVegetation, grass, flowers, impostors });
-scene.add(terrain.group, vegetation.group, farVegetation.group, grass.mesh, flowers.mesh, impostors.group, water.mesh);
+const terrain = new Terrain(terrainMat, water.inlandMaterial, { vegetation, midVegetation, farVegetation, grass, flowers, impostors });
+scene.add(terrain.group, vegetation.group, midVegetation.group, farVegetation.group, grass.mesh, flowers.mesh, impostors.group, water.mesh);
 const sky = new SkySystem(renderer, scene);
 const controls = new FlyControls(camera, canvas);
 
@@ -296,7 +297,7 @@ function frame(): void {
       `x ${p.x.toFixed(0)}  z ${p.z.toFixed(0)} · speed ${controls.speed.toFixed(0)} m/s\n` +
       `${fps.toFixed(0)} fps · tiles ${terrain.tileCount}` + (terrain.loading ? ` (+${terrain.loading})` : '') +
       ` · cache ${terrain.cached}\n` +
-      `trees ${vegetation.total + farVegetation.total} · far trees ${impostors.total} · grass ${grass.count} · flowers ${flowers.count}`;
+      `trees ${vegetation.total + midVegetation.total + farVegetation.total} · far trees ${impostors.total} · grass ${grass.count} · flowers ${flowers.count}`;
   }
   requestAnimationFrame(frame);
 }
