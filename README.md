@@ -63,9 +63,12 @@ realistic terrain.
 - **Natural placement**: a stand-density noise forms groves and clearings; each species grows
   in clumps; trees are smaller at forest edges and near the tree line; undergrowth thickens at
   stand edges; reeds grow along wet banks.
-- **Three detail rings**: full models with shadows within ~200 m, lighter models with shadows
-  up to ~520 m, then a trunk + crown solid shaped like the species (~20 triangles) without
-  shadows; beyond, distant forests are low-poly impostors that keep each species' crown color.
+- **Three detail rings**: full models with shadows within ~180 m, lighter models without
+  shadows up to ~420 m, then a trunk + crown solid shaped like the species (~20 triangles);
+  beyond, distant forests are low-poly impostors that keep each species' crown color. The
+  Quality setting scales these ranges (Low: 110 / 280 m, High: 260 / 600 m).
+- **Cheap streaming**: plant instance matrices are composed in the Web Workers, so when new
+  tiles arrive the main thread only copies arrays (no stutter while flying).
 
 ### Level of detail (inspired by Voxy, Distant Horizons, DH SeedGen and Voxygen)
 - **Quadtree LOD from 128 m to 32 km tiles**, view distance up to **128 km**.
@@ -206,6 +209,10 @@ GitHub Actions**.
 
 ## Changelog
 
+- **v0.5.1** - Fixed rivers floating above their channel: the water level now stays below the
+  local banks (also where a river crosses a slope or reaches the coast). Performance: tree
+  matrices built in the workers, only nearby trees and terrain cast shadows, fewer draw calls
+  for mid / far trees, Quality scales tree detail ranges.
 - **v0.5** - Biomes rebuilt after studying Still Life: 64 biomes, each with its own grass and
   foliage colors, ground patches and tree species mix. Trees are now grown procedurally (41
   species, 6 variants each) with per-tree height, width, lean and leaf tint, placed naturally
