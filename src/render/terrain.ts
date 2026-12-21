@@ -187,7 +187,7 @@ export class Terrain {
     g.setAttribute('ground', new THREE.BufferAttribute(d.ground, 3));
     g.setAttribute('rock', new THREE.BufferAttribute(d.rock, 3));
     g.setAttribute('params', new THREE.BufferAttribute(d.params, 4));
-    g.setAttribute('morph', new THREE.BufferAttribute(d.morph, 2));
+    g.setAttribute('morph', new THREE.BufferAttribute(d.morph, 3));
     g.setIndex(new THREE.BufferAttribute(d.index, 1));
     g.boundingBox = new THREE.Box3(new THREE.Vector3(0, d.minY - 50, 0), new THREE.Vector3(t.size, d.maxY + 50, t.size));
     g.boundingSphere = g.boundingBox.getBoundingSphere(new THREE.Sphere());
@@ -206,6 +206,7 @@ export class Terrain {
       const n = new Float32Array(d.waterPos.length);
       for (let i = 1; i < n.length; i += 3) n[i] = 1;
       wg.setAttribute('normal', new THREE.BufferAttribute(n, 3));
+      wg.setAttribute('wdata', new THREE.BufferAttribute(d.waterData, 3));
       wg.setIndex(new THREE.BufferAttribute(d.waterIndex, 1));
       wg.computeBoundingSphere();
       const wm = new THREE.Mesh(wg, this.waterMaterial);
