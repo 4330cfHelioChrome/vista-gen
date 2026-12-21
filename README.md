@@ -22,16 +22,28 @@ realistic terrain.
 - **Large climate regions** (~50 km), so biomes are big and coherent.
 
 ### Biomes (inspired by Still Life)
-- **20 climate biomes**, including transitional ones: ice plains, tundra, snowy taiga, taiga,
-  old-growth taiga, cold steppe, mixed forest, meadow, plains, woodland, deciduous forest, birch
-  forest, swamp, Mediterranean, shrubland, savanna, seasonal tropical forest, rainforest, desert,
-  badlands. All are blended smoothly by temperature and moisture.
+- **44 biomes**, picked by temperature, moisture and a slow *variant* noise, so one climate
+  region can hold different sub-biomes (Still Life-style regional variants):
+  - *Polar*: ice plains, glacier fields, polar desert, tundra, lichen tundra, snowy taiga, snowy
+    birch grove.
+  - *Boreal*: taiga, old-growth taiga (ferns, fallen logs), muskeg bog, cold steppe, juniper
+    steppe, highland moor (heather).
+  - *Temperate*: mixed forest, aspen grove (golden), temperate rainforest (giant redwoods),
+    autumn maple forest, meadow, flower fields, plains, tallgrass prairie, woodland, deciduous
+    forest, cherry grove, birch forest, fen (reeds).
+  - *Warm*: swamp, mangrove swamp, Mediterranean, lavender hills, shrubland, savanna, baobab
+    savanna, seasonal forest, bamboo forest, rainforest, jungle hills.
+  - *Arid*: desert, dune sea, Joshua tree desert, salt flats, badlands, wooded badlands, red
+    rock canyons.
+  All are blended smoothly; each biome also shapes the terrain (dunes, mesas, flat bogs, hills).
 - **Altitude zones** on top: subalpine forest (stunted conifers) -> alpine meadow (flowers, no
   trees) -> stony peaks (scree) -> snow / glacier. Plus volcanic basalt and ash, limestone karst,
   beaches, stony shores, river and lake banks.
-- **Dense, simple vegetation**: 15 tree/rock types (pine, spruce, snowy pine, oak, birch, willow,
-  cypress, olive, acacia, palm, jungle giant, dead tree, cactus, bush, boulder), grass and
-  flowers colored per biome.
+- **Dense, simple vegetation**: 28 plant/rock types (pine, spruce, snowy pine, redwood, oak,
+  birch, aspen, maple, cherry, willow, cypress, olive, acacia, baobab, palm, bamboo, mangrove,
+  jungle giant, Joshua tree, juniper, dead tree, cactus, bush, heather, fern, reeds, fallen log,
+  boulder), grass and flowers colored per biome; reeds grow along wet banks. Distant forests
+  keep their color (autumn, blossom, golden, giant conifer impostors).
 
 ### Level of detail (inspired by Voxy, Distant Horizons, DH SeedGen and Voxygen)
 - **Quadtree LOD from 128 m to 32 km tiles**, view distance up to **128 km**.
@@ -43,11 +55,24 @@ realistic terrain.
   path are generated a few seconds ahead. **Recently seen tiles are cached** in memory.
 - **Earth curvature**: distant terrain and the sea drop below the horizon like on a real globe.
 
+### Water (based on Photon Shaders)
+- **Ocean waves**: a sum of Gerstner waves around a wind direction moves the sea surface
+  (real geometry near the camera, analytic normals farther out), with wave groups and calmer /
+  rougher regions. Waves shrink in shallow water, **surf** rolls onto beaches along the depth
+  contours, and **foam** forms on breaking crests, in the surf and along the swash line.
+- **Flowing rivers**: every river point has a current (direction from the river's course,
+  downhill along the water level; faster on steep slopes). A two-phase **flow map** advects
+  ripples and foam streaks downstream; rapids get white water.
+- **Photon-based optics**: small ripples use Photon's `gerstner_wave` / `get_water_height`
+  height field and normal influence; the water color uses Photon's absorption / scattering
+  model (per-channel absorption, Henyey-Greenstein sun phase, multiple-scattering term).
+  Underwater ground is darkened by the same absorption along the light path and gets animated
+  caustics, so shallows turn turquoise and deep water dark blue. Lakes use a greener tint.
+
 ### Shader look
 - Physical sky with clouds, day/night cycle, sunsets, stars, moonlight, cascaded sun shadows,
   image-based lighting captured from the sky, aerial-perspective fog that takes the sky's
-  color, reflective animated water (sea, lakes, rivers), shoreline foam, wet sand, procedural
-  bump detail, ACES tone mapping, subtle bloom.
+  color, wet sand, procedural bump detail, ACES tone mapping, subtle bloom.
 
 ### App
 - Free camera, seed input, random seed, teleport, shareable links, screenshots.
@@ -102,7 +127,7 @@ src/render/terrain.ts      Quadtree LOD manager: tile selection, swaps, cache, p
 src/render/terrainMaterial.ts  Terrain shader: detail noise, rock, snow, strata, canopy tint
 src/render/atmosphere.ts   Shared uniforms + shader patch: fog, earth curvature
 src/render/sky.ts          Sky, sun/moon light, stars, environment (IBL) capture
-src/render/water.ts        Animated water surface
+src/render/water.ts        Sea waves, river flow, water optics (Photon-based), seabed depth field
 src/render/vegetation.ts   Procedural tree/rock models drawn with GPU instancing
 src/render/impostors.ts    Low-poly distant tree impostors
 src/render/grass.ts        Instanced grass tufts and flowers near the camera
@@ -110,6 +135,7 @@ src/controls/flyControls.ts  Free-flight camera
 scripts/preview-map.ts     Top-down map renderer (Node)
 public/favicon.svg         Site icon: a 'V' drawn as contour lines with a sun (copied as-is by Vite)
 .github/workflows/deploy.yml  Builds and deploys to GitHub Pages
+licenses/PHOTON_LICENSE.txt  License of Photon Shaders (water code adapted from it)
 ```
 
 ### Notes on the tools used
@@ -137,6 +163,14 @@ independently for smooth (non-voxel) terrain:
 [Distant Horizons](https://modrinth.com/project/distanthorizons),
 [Distant Horizons SeedGen](https://modrinth.com/project/distant-horizons-seedgen).
 
+The water shading adapts portions of
+[Photon Shaders](https://github.com/sixthsurge/photon) by SixthSurge (ripple height field and
+normals from `include/surface/water_normal.glsl`, the water absorption / scattering model and
+constants from `include/fog/simple_fog.glsl` and `settings.glsl`), ported from GLSL for
+Minecraft to WebGL. Photon's license is included in
+[`licenses/PHOTON_LICENSE.txt`](licenses/PHOTON_LICENSE.txt). Complementary and Bliss shaders
+were looked at for reference only; no code from them is used.
+
 ## Deployment (GitHub Pages)
 
 `.github/workflows/deploy.yml` builds and publishes on every push to `main`.
@@ -144,6 +178,12 @@ One-time setup in the repository: **Settings → Pages → Build and deployment 
 GitHub Actions**.
 
 ## Changelog
+
+- **v0.4** - Ocean waves (Gerstner swell, surf, crest and shore foam) and flowing rivers
+  (currents from the generator, flow-map ripples and foam streaks); water optics, ripples and
+  underwater absorption based on Photon Shaders, with caustics; 44 biomes (24 new, with a
+  variant axis for sub-biomes); 13 new plant types; colored distant impostors. Fixed: the sun
+  disc flooded the bloom at sunset; snow was drawn on the sea floor.
 
 - **v0.3** - New terrain generator (continentalness / erosion / peaks splines, mountain ranges
   up to ~2000 m, karst, volcanoes, lakes, rivers at altitude); 20 climate biomes with
