@@ -36,6 +36,9 @@ export class SkySystem {
     mat.uniforms.uNightSky = { value: 0 };
     mat.fragmentShader = mat.fragmentShader
       .replace('uniform float time;', 'uniform float time;\nuniform float uNightSky;')
+      // The stock sun disc reaches ~60000, which floods the bloom at sunset: keep it bright
+      // enough to glow, not to wash out half the screen.
+      .replace('vec3 sundiscColor = ( 760.0 * sundisc )', 'vec3 sundiscColor = ( 30.0 * sundisc )')
       .replace(
         'gl_FragColor = vec4( texColor, 1.0 );',
         `vec3 nightCol = mix(vec3(0.005, 0.007, 0.013), vec3(0.0015, 0.0025, 0.006), clamp(direction.y * 1.5, 0.0, 1.0));
