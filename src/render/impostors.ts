@@ -25,7 +25,13 @@ function shapes(): THREE.BufferGeometry[] {
   const palm = new THREE.IcosahedronGeometry(3.8, 0);
   palm.scale(1, 0.45, 1);
   palm.translate(0, 10, 0);
-  return [colored(conifer, 0x18291d), colored(broad, 0x243f1a), colored(palm, 0x2c4a1b)];
+  const giant = new THREE.ConeGeometry(5.5, 30, 6, 1, false);
+  giant.translate(0, 30, 0);
+  return [
+    colored(conifer, 0x18291d), colored(broad, 0x243f1a), colored(palm, 0x2c4a1b),
+    colored(broad.clone(), 0x7a2a12), colored(broad.clone(), 0xb07a90), colored(broad.clone(), 0x8a6a18),
+    colored(giant, 0x1a2e1e),
+  ];
 }
 
 /**
