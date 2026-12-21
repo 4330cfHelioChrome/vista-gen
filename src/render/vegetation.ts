@@ -90,46 +90,46 @@ export class Vegetation {
     return m;
   }
 
+  /** Fill the instances from the tiles' packed plant lists (matrices come ready from the worker). */
   rebuild(lists: Float32Array[]): void {
-    const S = FLORA_STRIDE;
+    const S = FLORA_STRIDE, V = this.variants;
     const counts = new Map<number, number>();
+    const fold = (key: number) => { const sp = Math.floor(key / VARIANTS); return sp * VARIANTS + ((key - sp * VARIANTS) % V); };
     for (const l of lists) {
       for (let i = 0; i < l.length; i += S) {
-        if (!this.accept(l[i])) continue;
-        const k = l[i] * VARIANTS + (l[i + 1] % this.variants);
+        if (!this.accept(Math.floor(l[i] / VARIANTS))) continue;
+        const k = fold(l[i]);
         counts.set(k, (counts.get(k) ?? 0) + 1);
       }
     }
     for (const [k, n] of counts) this.mesh(k, n);
     const fill = new Map<number, number>();
-    const m4 = new THREE.Matrix4(), q = new THREE.Quaternion(), tilt = new THREE.Quaternion();
-    const p = new THREE.Vector3(), s = new THREE.Vector3(), axis = new THREE.Vector3();
-    const up = new THREE.Vector3(0, 1, 0), c = new THREE.Color();
     for (const l of lists) {
+      // Lists are sorted by key: resolve the target mesh once per run of equal keys.
+      let last = -1, ok = false, k = 0, mesh: THREE.InstancedMesh | undefined, n = 0;
       for (let i = 0; i < l.length; i += S) {
-        const sp = l[i];
-        if (!this.accept(sp)) continue;
-        const k = sp * VARIANTS + (l[i + 1] % this.variants);
-        const mesh = this.meshes.get(k)!;
-        const hs = l[i + 5], ws = l[i + 6], lx = l[i + 8], lz = l[i + 9];
-        p.set(l[i + 2], l[i + 3] - 0.15, l[i + 4]);
-        q.setFromAxisAngle(up, l[i + 7]);
-        // Lean toward (lx, lz): rotate about the horizontal axis perpendicular to it.
-        const ang = Math.min(Math.hypot(lx, lz), 0.9);
-        if (ang > 1e-4) { axis.set(lz, 0, -lx).normalize(); tilt.setFromAxisAngle(axis, ang); q.premultiply(tilt); }
-        s.set(ws, hs, ws);
-        m4.compose(p, q, s);
-        const n = fill.get(k) ?? 0;
-        fill.set(k, n + 1);
-        mesh.setMatrixAt(n, m4);
-        mesh.setColorAt(n, c.setRGB(l[i + 10], l[i + 11], l[i + 12]));
+        if (l[i] !== last) {
+          if (mesh) fill.set(k, n);
+          last = l[i];
+          ok = this.accept(Math.floor(last / VARIANTS));
+          k = fold(last);
+          mesh = ok ? this.meshes.get(k) : undefined;
+          n = fill.get(k) ?? 0;
+        }
+        if (!mesh) continue;
+        mesh.instanceMatrix.array.set(l.subarray(i + 1, i + 17), n * 16);
+        mesh.instanceColor!.array.set(l.subarray(i + 17, i + 20), n * 3);
+        n++;
       }
+      if (mesh) fill.set(k, n);
     }
     for (const [k, m] of this.meshes) {
       m.count = fill.get(k) ?? 0;
       m.visible = m.count > 0;
-      m.instanceMatrix.needsUpdate = true;
-      if (m.instanceColor) m.instanceColor.needsUpdate = true;
+      if (m.count) {
+        m.instanceMatrix.clearUpdateRanges(); m.instanceMatrix.addUpdateRange(0, m.count * 16); m.instanceMatrix.needsUpdate = true;
+        const c = m.instanceColor!; c.clearUpdateRanges(); c.addUpdateRange(0, m.count * 3); c.needsUpdate = true;
+      }
     }
   }
 
