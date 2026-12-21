@@ -12,19 +12,21 @@ export function createTerrainMaterial(): THREE.MeshStandardMaterial {
   return patchMaterial(mat, {
     cacheKey: 'vg-terrain',
     vertexHeader: /* glsl */ `
-      attribute vec3 ground; attribute vec3 rock; attribute vec4 params; attribute vec3 morph;
-      varying vec3 vGround; varying vec3 vRock; varying vec4 vParams; varying vec3 vNormalW; varying float vInlandLevel;`,
+      attribute vec3 ground; attribute vec3 rock; attribute vec4 params; attribute vec3 morph; attribute vec4 groundPatch; attribute vec3 foliage;
+      varying vec3 vGround; varying vec3 vRock; varying vec4 vParams; varying vec3 vNormalW; varying float vInlandLevel;
+      varying vec4 vPatch; varying vec3 vFoliage;`,
     // CDLOD geomorphing: as a tile nears the distance where it merges into its parent,
     // its in-between vertices slide onto the parent's surface, so LOD swaps don't pop.
     vertexBegin: /* glsl */ `
-      vGround = ground; vRock = rock; vParams = params; vNormalW = normal; vInlandLevel = morph.z;
+      vGround = ground; vRock = rock; vParams = params; vNormalW = normal; vInlandLevel = morph.z; vPatch = groundPatch; vFoliage = foliage;
       {
         vec3 vgWp = (modelMatrix * vec4(transformed, 1.0)).xyz;
         float vgS2 = morph.y * 2.0 * uSplitK;
         float vgMk = smoothstep(vgS2 * 0.7, vgS2 * 0.95, distance(vgWp, cameraPosition));
         transformed.y += morph.x * vgMk;
       }`,
-    fragmentHeader: /* glsl */ `varying vec3 vGround; varying vec3 vRock; varying vec4 vParams; varying vec3 vNormalW; varying float vInlandLevel;`,
+    fragmentHeader: /* glsl */ `varying vec3 vGround; varying vec3 vRock; varying vec4 vParams; varying vec3 vNormalW; varying float vInlandLevel;
+      varying vec4 vPatch; varying vec3 vFoliage;`,
     colorFragment: /* glsl */ `
       vec3 vgN = normalize(vNormalW);
       float vgD = length(vWorldPos - cameraPosition);
@@ -37,6 +39,14 @@ export function createTerrainMaterial(): THREE.MeshStandardMaterial {
       vec3 vgG = vGround * (0.72 + 0.56 * vgVar);
       // Dry / lush patches.
       vgG = mix(vgG, vgG * vec3(1.2, 1.05, 0.65), smoothstep(0.55, 0.8, vgN3) * 0.6 * (1.0 - vParams.w));
+      // Ground patches (podzol, coarse dirt, peat, leaf litter): mottled blotches whose
+      // share of the ground follows the biome's patch coverage.
+      if (vPatch.a > 0.01) {
+        float vgPn = vgFbm(vgP * 0.09 + 7.3) * 0.7 + mix(0.47, vgFbm(vgP * 0.6 - 3.1), vgNear) * 0.3;
+        float vgPt = 0.62 - vPatch.a * 0.3;
+        float vgPm = smoothstep(vgPt - 0.025, vgPt + 0.025, vgPn);
+        vgG = mix(vgG, vPatch.rgb * (0.75 + 0.5 * vgN2), vgPm);
+      }
       vec3 vgR = vRock * (0.65 + 0.7 * vgFbm(vgP * 0.045 + vWorldPos.y * 0.03));
       float vgStrata = vParams.z * (1.0 - smoothstep(350.0, 700.0, vWorldPos.y));
       if (vgStrata > 0.01) {
@@ -52,7 +62,7 @@ export function createTerrainMaterial(): THREE.MeshStandardMaterial {
       float vgSnow = smoothstep(0.3, 0.6, vParams.y + (vgN1 - 0.5) * 0.6) * (1.0 - smoothstep(0.4, 0.62, vgSlope));
       vgCol = mix(vgCol, vec3(0.86, 0.89, 0.94) * (0.92 + 0.08 * vgN2), vgSnow);
       float vgCanopy = vParams.x * smoothstep(uFloraDist * 0.55, uFloraDist, vgD) * (1.0 - vgSnow) * (1.0 - vgRockMix);
-      vec3 vgCan = vGround * vec3(0.42, 0.55, 0.36) * (0.55 + 0.9 * vgFbm(vgP * 0.025));
+      vec3 vgCan = vFoliage * 0.55 * (0.55 + 0.9 * vgFbm(vgP * 0.025));
       vgCol = mix(vgCol, vgCan, vgCanopy * 0.92);
       // Wet sand just above the waterline, and animated foam where waves meet the shore.
       float vgY = vWorldPos.y;
