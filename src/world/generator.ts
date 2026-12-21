@@ -3,7 +3,7 @@ import { BIOMES, biomeWeights } from './biomes.ts';
 
 export const SEA_LEVEL = 0;
 /** Bump when generation changes, so cached tiles from older versions are not reused. */
-export const GENERATOR_VERSION = 4;
+export const GENERATOR_VERSION = 5;
 
 export interface Sample {
   /** Terrain height in meters (sea level = 0). */
@@ -218,12 +218,15 @@ export class World {
       const valley = (1 - smoothstep(0.0, 0.07, rv)) * region;
       if (valley > 0.001) {
         const rawLevel = base + 8 + relief * 380;
-        const level = Math.max(1.2, rawLevel);
+        // The large-scale level can sit above the local ground (lowlands between hills):
+        // keep the surface below the banks, or the river floats above its own channel.
+        const level = Math.min(rawLevel, h - 1.5);
         const channel = (1 - smoothstep(0.0022, 0.0055, rv)) * region;
         if (h > level) h = lerp(h, level + (h - level) * 0.22, Math.pow(valley, 1.3));
         const bed = level - 2 - 4 * channel;
         h = lerp(h, Math.min(h, bed), channel);
         out.river = channel;
+        // Near the coast the sea takes over (no river surface above sea level water).
         if (channel > 0.12 && level > 0.8) {
           out.water = Math.max(out.water, level);
           this.riverFlow(x, z, rs, rawLevel, out);
@@ -243,7 +246,8 @@ export class World {
     }
 
     // --- Small detail ------------------------------------------------------------
-    h += this.detail.fbm(x / 90, z / 90, 3) * (2.0 + 7 * relief) * land;
+    // (Faded out in river channels so the bed stays under the water surface.)
+    h += this.detail.fbm(x / 90, z / 90, 3) * (2.0 + 7 * relief) * land * (1 - out.river);
 
     out.h = h;
     return out;
