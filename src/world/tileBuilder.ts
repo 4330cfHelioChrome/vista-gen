@@ -1,5 +1,5 @@
 import { World, makeSample } from './generator.ts';
-import { BIOMES, BIOME_GROUND, BIOME_ROCK, FLORA_COUNT, Flora, TREE_FLORA, IMPOSTOR_OF, hexToLinear } from './biomes.ts';
+import { BIOMES, BIOME_GROUND, BIOME_ROCK, FLORA_COUNT, Flora, TREE_FLORA, LOW_FLORA, IMPOSTOR_OF, hexToLinear } from './biomes.ts';
 import { hash2, smoothstep, clamp, lerp } from './noise.ts';
 
 /** Grid segments per tile side. Every LOD level uses the same count, so a tile half the size has twice the detail. */
@@ -30,12 +30,14 @@ export interface TileData {
   rock: Float32Array;
   /** x: canopy tint for distant forests, y: snow potential, z: strata (badlands bands), w: wetness */
   params: Float32Array;
-  /** x: height offset to the parent LOD surface (for geomorphing), y: tile size. */
+  /** x: height offset to the parent LOD surface (for geomorphing), y: tile size, z: lake / river water level (-1e4 when none). */
   morph: Float32Array;
   index: Uint16Array;
   /** Lakes / rivers above sea level: local positions + indices (may be empty). */
   waterPos: Float32Array;
   waterIndex: Uint32Array;
+  /** Per water vertex: current x, current z (m/s) and water depth (m). */
+  waterData: Float32Array;
   /** Per instance: type, x, y, z, scale, rotation, tint (world coords). */
   flora: Float32Array;
   /** Per impostor: type (0 conifer, 1 broadleaf, 2 palm), x, y, z, scale, tint. */
@@ -67,7 +69,9 @@ const FLORA_DENS: Float32Array[] = BIOMES.map((b) => {
 const IS_TREE = new Uint8Array(FLORA_COUNT);
 TREE_FLORA.forEach((f) => (IS_TREE[f] = 1));
 const IS_CONIFER = new Uint8Array(FLORA_COUNT);
-[Flora.Pine, Flora.Spruce, Flora.SnowPine].forEach((f) => (IS_CONIFER[f] = 1));
+[Flora.Pine, Flora.Spruce, Flora.SnowPine, Flora.Redwood].forEach((f) => (IS_CONIFER[f] = 1));
+const IS_LOW = new Uint8Array(FLORA_COUNT);
+LOW_FLORA.forEach((f) => (IS_LOW[f] = 1));
 
 const worlds = new Map<number, World>();
 function getWorld(seed: number): World {
@@ -109,7 +113,7 @@ export function buildTile(req: TileRequest): TileData {
   const W = new Float32Array(vCount * nb);
   const T = new Float32Array(vCount), M = new Float32Array(vCount), RIV = new Float32Array(vCount);
   const VOL = new Float32Array(vCount), KAR = new Float32Array(vCount), LAKE = new Float32Array(vCount), MTN = new Float32Array(vCount);
-  const WATER = new Float32Array(vCount);
+  const WATER = new Float32Array(vCount), FX = new Float32Array(vCount), FZ = new Float32Array(vCount);
   const s = makeSample();
 
   for (let j = 0; j < G; j++) {
@@ -121,6 +125,7 @@ export function buildTile(req: TileRequest): TileData {
         W.set(s.w, v * nb);
         T[v] = s.t; M[v] = s.m; RIV[v] = s.river; VOL[v] = s.volcano; KAR[v] = s.karst; LAKE[v] = s.lake; MTN[v] = s.mountain;
         WATER[v] = s.water > s.h - 0.01 && Number.isFinite(s.water) ? s.water : -1e9;
+        FX[v] = s.fx; FZ[v] = s.fz;
       }
     }
   }
@@ -132,7 +137,7 @@ export function buildTile(req: TileRequest): TileData {
   const ground = new Float32Array(total * 3);
   const rock = new Float32Array(total * 3);
   const params = new Float32Array(total * 4);
-  const morph = new Float32Array(total * 2);
+  const morph = new Float32Array(total * 3);
   let minY = Infinity, maxY = -Infinity;
   const z: Zones = { sub: 0, alp: 0, scree: 0, snow: 0 };
 
@@ -162,8 +167,19 @@ export function buildTile(req: TileRequest): TileData {
         const I = (i >> 1) + offI, J = (j >> 1) + offJ;
         parentH = (I + J) & 1 ? (Hg(i + 1, j - 1) + Hg(i - 1, j + 1)) * 0.5 : (Hg(i - 1, j - 1) + Hg(i + 1, j + 1)) * 0.5;
       }
-      morph[v * 2] = parentH - h;
-      morph[v * 2 + 1] = req.size;
+      morph[v * 3] = parentH - h;
+      morph[v * 3 + 1] = req.size;
+      // Lake / river surface level for underwater shading (neighbors' level on dry banks).
+      let lv = WATER[v];
+      if (lv < 0.3) {
+        lv = -1e4;
+        for (let dj = -1; dj <= 1; dj++) for (let di = -1; di <= 1; di++) {
+          const ii = i + di, jj = j + dj;
+          if (ii >= 0 && jj >= 0 && ii <= R && jj <= R) lv = Math.max(lv, WATER[jj * (R + 1) + ii]);
+        }
+        if (lv < 0.3) lv = -1e4;
+      }
+      morph[v * 3 + 2] = lv;
 
       // Blend biome colors.
       let gr = 0, gg = 0, gb = 0, rr = 0, rg = 0, rb = 0, canopy = 0, strata = 0;
@@ -210,7 +226,7 @@ export function buildTile(req: TileRequest): TileData {
       ground[v * 3] = gr; ground[v * 3 + 1] = gg; ground[v * 3 + 2] = gb;
       rock[v * 3] = rr; rock[v * 3 + 1] = rg; rock[v * 3 + 2] = rb;
       params[v * 4] = clamp(canopy, 0, 1) * smoothstep(0.82, 0.92, ny);
-      params[v * 4 + 1] = Math.max(z.snow, smoothstep(0.11, 0.0, t - Math.max(h, 0) / 6500) * (1 - VOL[v] * 0.7));
+      params[v * 4 + 1] = Math.max(z.snow, smoothstep(0.11, 0.0, t - Math.max(h, 0) / 6500) * (1 - VOL[v] * 0.7)) * smoothstep(wl - 0.3, wl + 0.6, h);
       params[v * 4 + 2] = strata;
       params[v * 4 + 3] = clamp(M[v] * 1.2 - 0.3 + RIV[v] + LAKE[v] * 0.5, 0, 1);
     }
@@ -234,7 +250,7 @@ export function buildTile(req: TileRequest): TileData {
       rock[d * 3 + c] = rock[src * 3 + c];
     }
     for (let c = 0; c < 4; c++) params[d * 4 + c] = params[src * 4 + c];
-    morph[d * 2] = morph[src * 2]; morph[d * 2 + 1] = req.size;
+    morph[d * 3] = morph[src * 3]; morph[d * 3 + 1] = req.size; morph[d * 3 + 2] = morph[src * 3 + 2];
   });
 
   const idx: number[] = [];
@@ -254,18 +270,21 @@ export function buildTile(req: TileRequest): TileData {
   }
 
   // Lake / river surfaces above sea level: one quad per wet grid cell.
-  const wp: number[] = [], wi: number[] = [];
+  const wp: number[] = [], wi: number[] = [], wd: number[] = [];
   for (let j = 0; j < R; j++) {
     for (let i = 0; i < R; i++) {
       const vs = [j * (R + 1) + i, j * (R + 1) + i + 1, (j + 1) * (R + 1) + i, (j + 1) * (R + 1) + i + 1];
-      let lvl = -1e9;
-      for (const v of vs) lvl = Math.max(lvl, WATER[v]);
+      let lvl = -1e9, wet = vs[0];
+      for (const v of vs) if (WATER[v] > lvl) { lvl = WATER[v]; wet = v; }
       if (lvl < 0.3) continue;
       const base = wp.length / 3;
       for (let k = 0; k < 4; k++) {
         const v = vs[k];
         const l = WATER[v] > -1e8 ? Math.max(WATER[v], lvl - step * 0.5) : lvl;
         wp.push((i + (k & 1)) * step, l, (j + (k >> 1)) * step);
+        const hv = H[(j + (k >> 1) + 1) * G + (i + (k & 1) + 1)];
+        const fv = WATER[v] > -1e8 && (FX[v] !== 0 || FZ[v] !== 0) ? v : wet;
+        wd.push(FX[fv], FZ[fv], Math.max(0, l - hv));
       }
       wi.push(base, base + 2, base + 1, base + 1, base + 2, base + 3);
       maxY = Math.max(maxY, lvl);
@@ -280,7 +299,7 @@ export function buildTile(req: TileRequest): TileData {
 
   return {
     positions, normals, ground, rock, params, morph, index: new Uint16Array(idx),
-    waterPos: new Float32Array(wp), waterIndex: new Uint32Array(wi),
+    waterPos: new Float32Array(wp), waterIndex: new Uint32Array(wi), waterData: new Float32Array(wd),
     flora, impostors, grass, flowers, minY: minY - skirt, maxY,
   };
 }
@@ -311,13 +330,16 @@ function floraDensity(g: Grid, v: number, h: number, out: Float32Array, z: Zones
     let k = 1;
     if (IS_TREE[f]) k = (IS_CONIFER[f] ? 1 - z.alp - z.scree - z.snow : (1 - z.sub * 0.85) * (1 - z.alp - z.scree - z.snow)) * slopeTrees;
     if (IS_TREE[f] && z.sub > 0 && IS_CONIFER[f]) k *= 1 - z.sub * 0.6;
-    if (f === Flora.Bush) k = (1 - z.scree - z.snow) * smoothstep(0.7, 0.85, ny);
+    if (IS_LOW[f]) k = (1 - z.scree - z.snow) * smoothstep(0.7, 0.85, ny);
     if (f === Flora.Boulder) k = (1 + z.alp + z.scree * 3) * smoothstep(0.5, 0.65, ny);
     k *= 1 - vol * (f === Flora.Boulder || f === Flora.DeadTree ? 0 : 0.95);
     out[f] *= k;
   }
   if (vol > 0) { out[Flora.DeadTree] += 0.4 * vol; out[Flora.Boulder] += 2 * vol; }
-  if (z.alp > 0.3) out[Flora.Bush] += 2 * z.alp;
+  if (z.alp > 0.3) { out[Flora.Bush] += 2 * z.alp; out[Flora.Heather] += 6 * z.alp; out[Flora.Juniper] += 1.5 * z.alp; }
+  // Reeds on wet ground next to lakes and rivers.
+  const wet = g.params[v * 4 + 3];
+  if (wet > 0.75 && g.T[v] > 0.15) out[Flora.Reed] += (wet - 0.75) * 120 * (1 - vol);
 }
 
 function placeFlora(req: TileRequest, g: Grid): Float32Array {
