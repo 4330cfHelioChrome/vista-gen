@@ -3,7 +3,7 @@ import { BIOMES, biomeWeights } from './biomes.ts';
 
 export const SEA_LEVEL = 0;
 /** Bump when generation changes, so cached tiles from older versions are not reused. */
-export const GENERATOR_VERSION = 3;
+export const GENERATOR_VERSION = 4;
 
 export interface Sample {
   /** Terrain height in meters (sea level = 0). */
