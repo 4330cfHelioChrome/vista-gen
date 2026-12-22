@@ -6,6 +6,8 @@ import { RenderPass } from 'three/addons/postprocessing/RenderPass.js';
 import { UnrealBloomPass } from 'three/addons/postprocessing/UnrealBloomPass.js';
 import { OutputPass } from 'three/addons/postprocessing/OutputPass.js';
 import { World, makeSample } from './world/generator.ts';
+import { EarthWorld, MAX_LAT, MIN_LAT, parsePlace, type EarthConfig, type TerrainSource } from './world/earth.ts';
+import { PLACES, type Place } from './world/places.ts';
 import { BIOMES, biomeWeights } from './world/biomes.ts';
 import { Ecology, MAX_YEAR, START_YEAR, climateM, climateT, makeSite, makeState, stageName } from './world/ecology.ts';
 import { hashSeed } from './world/noise.ts';
@@ -123,7 +125,9 @@ scene.add(terrain.group, vegetation.group, midVegetation.group, farVegetation.gr
 const sky = new SkySystem(renderer, scene);
 const controls = new FlyControls(camera, canvas);
 
-let world = new World(0);
+let world: TerrainSource = new World(0);
+/** Set while a real place is shown. */
+let earth: EarthWorld | null = null;
 let ecology = new Ecology(0);
 let worldVersion = 0;
 const sample = makeSample();
@@ -136,7 +140,7 @@ function readHash(): Record<string, string> {
 function shareUrl(): string {
   const p = camera.position;
   const q = new URLSearchParams({
-    seed: seedText, x: p.x.toFixed(0), y: p.y.toFixed(0), z: p.z.toFixed(0),
+    ...(earth ? { earth: `${earth.cfg.lat},${earth.cfg.lon}`, hs: String(earth.cfg.exag) } : { seed: seedText }), x: p.x.toFixed(0), y: p.y.toFixed(0), z: p.z.toFixed(0),
     yaw: controls.yaw.toFixed(3), pitch: controls.pitch.toFixed(3), t: sky.time.toFixed(2), yr: year.toFixed(0),
   });
   return `${location.origin}${location.pathname}#${q}`;
@@ -150,6 +154,12 @@ function findSpawn(startX = 0, startZ = 0): void {
     const h = world.height(x, z);
     if (h > 25 && h < 500) { bx = x; bz = z; break; }
   }
+  camera.position.set(bx, world.height(bx, bz) + 90, bz);
+  controls.yaw = highestAround(bx, bz);
+  controls.pitch = -0.08;
+}
+/** Direction of the tallest terrain nearby. */
+function highestAround(bx: number, bz: number): number {
   let best = -Infinity, yaw = 0;
   for (let i = 0; i < 24; i++) {
     const ang = (i / 24) * Math.PI * 2;
@@ -157,9 +167,7 @@ function findSpawn(startX = 0, startZ = 0): void {
     for (const d of [1500, 3000, 6000, 9000]) score += world.height(bx - Math.sin(ang) * d, bz - Math.cos(ang) * d) / Math.sqrt(d);
     if (score > best) { best = score; yaw = ang; }
   }
-  camera.position.set(bx, world.height(bx, bz) + 90, bz);
-  controls.yaw = yaw;
-  controls.pitch = -0.08;
+  return yaw;
 }
 
 function setSeed(text: string, keepPosition = false): void {
@@ -169,8 +177,100 @@ function setSeed(text: string, keepPosition = false): void {
   world = new World(s);
   ecology = new Ecology(s);
   worldVersion++;
-  terrain.setSeed(s);
+  earth = null; visit++; arriving = false;
+  terrain.setWorld(s, null);
+  showWorldRows();
   if (!keepPosition) findSpawn();
+}
+
+// ---------------------------------------------------------------- real places
+/** Counts world changes: a place that finishes loading after the user left it is ignored. */
+let visit = 0;
+let lastPlace: { lat: number; lon: number } = PLACES[0];
+const EARTH_SEED = hashSeed('earth');
+function showWorldRows(): void {
+  $<HTMLSelectElement>('world').value = earth ? 'earth' : 'gen';
+  $('earth-rows').hidden = !earth;
+  $('credits').hidden = !earth;
+  $('seed-row').hidden = !!earth;
+}
+/** The main thread needs heights too (camera collision, sea depth): fine near the camera, coarse farther out. */
+async function loadAround(w: EarthWorld, x: number, z: number): Promise<boolean> {
+  const ok = await Promise.all([w.prepare(x - 800, z - 800, 1600, 8), w.prepare(x - 7000, z - 7000, 14000, 60), w.prepare(x - 25000, z - 25000, 50000, 400)]);
+  return ok.every(Boolean);
+}
+/** Show a real place. `keep` leaves the camera alone; a Place brings its own viewpoint. */
+async function setEarth(at: { lat: number; lon: number } | Place, exag: number, keep = false): Promise<void> {
+  const cfg: EarthConfig = { lat: at.lat, lon: at.lon, exag, base: new URL('earth/', document.baseURI).href };
+  const w = new EarthWorld(EARTH_SEED, cfg, 96), mine = ++visit;
+  world = earth = w;
+  lastPlace = at;
+  ecology = new Ecology(EARTH_SEED);
+  worldVersion++;
+  controls.velocity.set(0, 0, 0);
+  if (!keep) camera.position.set(0, 1e4, 0);
+  terrain.setWorld(EARTH_SEED, cfg);
+  showWorldRows();
+  $<HTMLSelectElement>('place').value = String(PLACES.findIndex((p) => p.lat === at.lat && p.lon === at.lon));
+  $<HTMLInputElement>('coords').value = `${at.lat}, ${at.lon}`;
+  $<HTMLSelectElement>('exag').value = String(exag);
+  let x = keep ? camera.position.x : 0, z = keep ? camera.position.z : 0;
+  if (!keep && 'dist' in at) {
+    const a = (at.from * Math.PI) / 180;
+    x = Math.sin(a) * at.dist; z = -Math.cos(a) * at.dist;
+  }
+  if (!keep) { camera.position.set(x, 1e4, z); terrain.invalidate(); }
+  loading = true; arriving = !keep;
+  veil(true);
+  const [complete] = await Promise.all([loadAround(w, x, z), loadAround(w, 0, 0)]);
+  if (mine !== visit) return;
+  loading = arriving = false;
+  loadedAt.set(x, 0, z);
+  retryAt = complete ? Infinity : performance.now() + 5000;
+  worldVersion++;
+  if (keep) return;
+  if ('dist' in at) {
+    camera.position.set(x, Math.max(w.height(x, z), w.lift * exag) + at.up, z);
+    controls.yaw = Math.atan2(x, z);
+    controls.pitch = Math.atan2(w.height(0, 0) - camera.position.y, at.dist) * 0.6 - 0.04;
+  } else {
+    camera.position.set(x, Math.max(w.height(x, z), w.lift * exag) + 250, z);
+    controls.yaw = highestAround(x, z);
+    controls.pitch = -0.12;
+  }
+  terrain.invalidate();
+}
+/** Keep the main thread's heights loaded while flying. */
+let loading = false, arriving = false, warned = false;
+const loadedAt = new THREE.Vector3();
+/** When to ask again for heights that failed to load. */
+let retryAt = Infinity;
+/** Cover the view while a new place has gaps in its ground (at most 30 s). */
+let veilUntil = 0;
+function veil(on: boolean): void {
+  veilUntil = on ? performance.now() + 30000 : 0;
+  $('veil').classList.toggle('show', on);
+}
+function followEarth(): void {
+  if (veilUntil && !arriving && (!earth || terrain.covered(12000) || performance.now() > veilUntil)) veil(false);
+  if (!earth) return;
+  const p = camera.position, w = earth, mine = visit;
+  const again = performance.now() > retryAt;
+  if (!loading && (again || Math.hypot(p.x - loadedAt.x, p.z - loadedAt.z) > 400)) {
+    loading = true;
+    const x = p.x, z = p.z, before = w.height(x, z);
+    loadAround(w, x, z).then((ok) => {
+      if (mine !== visit) return;
+      loading = false;
+      // The sea depth field is rebuilt only after a longer way (it is reset for a moment).
+      loadedAt.set(x, 0, z);
+      retryAt = ok ? Infinity : performance.now() + 5000;
+      if (again && ok) { p.y += Math.max(0, w.height(x, z) - before); worldVersion++; } // the stand-in ground was too low
+    });
+  }
+  const missing = terrain.missing > 0;
+  if (missing && !warned) toast('Some elevation data could not be loaded. Trying again…', 5000);
+  warned = missing;
 }
 
 // ---------------------------------------------------------------- UI
@@ -178,14 +278,39 @@ const timeInput = $<HTMLInputElement>('time');
 const timeLabel = $('time-label');
 const fmtTime = (t: number) => `${String(Math.floor(t)).padStart(2, '0')}:${String(Math.floor((t % 1) * 60)).padStart(2, '0')}`;
 
-function toast(msg: string): void {
+function toast(msg: string, ms = 1800): void {
   const el = $('toast');
   el.textContent = msg;
   el.classList.add('show');
   clearTimeout((toast as unknown as { t?: number }).t);
-  (toast as unknown as { t?: number }).t = window.setTimeout(() => el.classList.remove('show'), 1800);
+  (toast as unknown as { t?: number }).t = window.setTimeout(() => el.classList.remove('show'), ms);
 }
 
+{
+  const list = $<HTMLSelectElement>('place');
+  list.add(new Option('Custom coordinates', '-1'));
+  PLACES.forEach((p, i) => list.add(new Option(p.name, String(i))));
+  list.onchange = () => { const p = PLACES[Number(list.value)]; if (p) setEarth(p, exag()); else $<HTMLInputElement>('coords').focus(); };
+}
+const exag = () => Number($<HTMLSelectElement>('exag').value) || 1;
+$<HTMLSelectElement>('world').onchange = (e) => {
+  if ((e.target as HTMLSelectElement).value === 'earth') setEarth(lastPlace, exag());
+  else setSeed(seedText);
+};
+function goToCoords(): void {
+  const at = parsePlace($<HTMLInputElement>('coords').value);
+  if (at) setEarth(at, exag());
+  else toast(`Enter latitude (${MIN_LAT} to ${MAX_LAT}), longitude (±180)`, 3500);
+}
+$('coords-go').onclick = goToCoords;
+$<HTMLInputElement>('coords').onkeydown = (e) => { if (e.key === 'Enter') goToCoords(); };
+$<HTMLSelectElement>('exag').onchange = () => {
+  if (!earth) return;
+  // Same spot, same height above the ground.
+  const k = exag() / earth.cfg.exag, p = camera.position, g = world.height(p.x, p.z);
+  p.y = g * k + (p.y - g);
+  setEarth(lastPlace, exag(), true);
+};
 $('seed-go').onclick = () => setSeed($<HTMLInputElement>('seed').value);
 $<HTMLInputElement>('seed').onkeydown = (e) => { if (e.key === 'Enter') setSeed((e.target as HTMLInputElement).value); };
 $('seed-rand').onclick = () => setSeed(String(Math.floor(Math.random() * 1e9)));
@@ -238,6 +363,11 @@ $('share').onclick = async () => {
   try { await navigator.clipboard.writeText(url); toast('Link copied'); } catch { toast('Link is in the address bar'); }
 };
 $('teleport').onclick = () => {
+  if (earth) {
+    const others = PLACES.filter((p) => p !== lastPlace);
+    setEarth(others[Math.floor(Math.random() * others.length)], exag());
+    return;
+  }
   const a = Math.random() * Math.PI * 2, d = 15000 + Math.random() * 40000;
   findSpawn(camera.position.x + Math.cos(a) * d, camera.position.z + Math.sin(a) * d);
   controls.velocity.set(0, 0, 0);
@@ -248,7 +378,7 @@ function screenshot(): void {
     if (!b) return;
     const a = document.createElement('a');
     a.href = URL.createObjectURL(b);
-    a.download = `vista-${seedText}-${Date.now()}.png`;
+    a.download = `vista-${earth ? 'earth' : seedText}-${Date.now()}.png`;
     a.click();
     setTimeout(() => URL.revokeObjectURL(a.href), 2000);
   });
@@ -278,11 +408,17 @@ window.addEventListener('resize', resize);
 {
   const h = readHash();
   setYear(Number(h.yr ?? START_YEAR));
-  setSeed(h.seed ?? 'vista', 'x' in h);
+  const at = h.earth ? parsePlace(h.earth) : null;
+  if (at) seedText = 'vista';
+  else setSeed(h.seed ?? 'vista', 'x' in h);
   if ('x' in h) {
     camera.position.set(Number(h.x), Number(h.y), Number(h.z));
     controls.yaw = Number(h.yaw ?? 0);
     controls.pitch = Number(h.pitch ?? 0);
+  }
+  if (at) {
+    const known = PLACES.find((p) => p.lat === at.lat && p.lon === at.lon);
+    setEarth(known ?? at, Math.min(3, Math.max(1, Number(h.hs) || 1)), 'x' in h);
   }
   if (h.t) sky.time = Number(h.t);
   timeInput.value = String(sky.time);
@@ -300,7 +436,7 @@ function describe(): string {
   if (s.volcano > 0.2) return 'Volcano';
   if (s.karst > 0.5) return 'Karst towers';
   const st = localState;
-  zones(st.t, s.h, zone);
+  zones(st.t, s.h, zone, !!earth);
   if (zone.snow > 0.5) return s.mountain > 0.3 ? 'Snowy peaks' : 'Glacier';
   if (zone.scree > 0.5) return 'Stony peaks';
   if (zone.alp > 0.5) return 'Alpine meadow';
@@ -329,6 +465,13 @@ function climateLabel(): string {
 // ---------------------------------------------------------------- loop
 const clock = new THREE.Timer();
 let fps = 60, statTimer = 0;
+/** Real elevation (without height scale and lift) in the info box. */
+const meters = (y: number) => (earth ? y / earth.cfg.exag - earth.lift : y).toFixed(0);
+function where(x: number, z: number): string {
+  if (!earth) return `x ${x.toFixed(0)}  z ${z.toFixed(0)}`;
+  const g = earth.geo(x, z);
+  return `${Math.abs(g.lat).toFixed(4)}°${g.lat < 0 ? 'S' : 'N'} ${Math.abs(g.lon).toFixed(4)}°${g.lon < 0 ? 'W' : 'E'}`;
+}
 const groundAt = (x: number, z: number) => world.height(x, z);
 
 function frame(): void {
@@ -344,16 +487,18 @@ function frame(): void {
     setYear(year + Math.min(real, 0.5) * terrain.speed);
     if (year >= MAX_YEAR) setGrowing(false);
   }
+  if (arriving) sample.h = p.y - 1000; // place still loading: pick tiles as if near the ground
   const above = p.y - Math.max(sample.h, 0);
   terrain.update(camera, above, controls.velocity, dt);
   atmo.uSplitK.value = terrain.splitK;
   atmo.uFloraDist.value = terrain.floraDistance;
+  followEarth();
   water.update(camera, groundAt, worldVersion);
   sky.update(dt, camera, scene, csm);
   csm?.update();
   scheduleShadows();
 
-  composer.render();
+  if (!veilUntil) composer.render(); // while the view is covered, leave the machine to the tile workers
 
   fps = fps * 0.95 + (1 / Math.max(dt, 1e-3)) * 0.05;
   statTimer += dt;
@@ -368,8 +513,8 @@ function frame(): void {
     $('biome').textContent = describe();
     $('succession').textContent = succession();
     $('stats').textContent =
-      `alt ${p.y.toFixed(0)} m · ground ${sample.h.toFixed(0)} m\n` +
-      `x ${p.x.toFixed(0)}  z ${p.z.toFixed(0)} · speed ${controls.speed.toFixed(0)} m/s\n` +
+      `alt ${meters(p.y)} m · ground ${meters(sample.h)} m\n` +
+      `${where(p.x, p.z)} · speed ${controls.speed.toFixed(0)} m/s\n` +
       `${fps.toFixed(0)} fps · tiles ${terrain.tileCount}` + (terrain.loading ? ` (+${terrain.loading})` : '') +
       ` · cache ${terrain.cached}\n` +
       `trees ${vegetation.total + midVegetation.total + farVegetation.total} · far trees ${impostors.total} · grass ${grass.count} · flowers ${flowers.count}`;
@@ -379,4 +524,4 @@ function frame(): void {
 requestAnimationFrame(frame);
 
 // Debug hook for automated screenshots.
-Object.assign(window, { __vista: { camera, controls, sky, terrain, world: () => world, setSeed, setYear, setGrowing, atmo, renderer, scene, bloom, grass, impostors } });
+Object.assign(window, { __vista: { camera, controls, sky, terrain, world: () => world, setSeed, setEarth, PLACES, setYear, setGrowing, atmo, renderer, scene, bloom, grass, impostors } });
