@@ -261,7 +261,7 @@ export const BIOMES: Biome[] = [
 export const BIOME_SIGMA = 0.1;
 /** How strongly the variant axis separates biomes compared with temperature / moisture. */
 const VARIANT_WEIGHT = 0.55;
-const BV = BIOMES.map((b) => b.v ?? 0.5);
+const BT = Float64Array.from(BIOMES, (b) => b.t), BM = Float64Array.from(BIOMES, (b) => b.m), BV = Float64Array.from(BIOMES, (b) => b.v ?? 0.5);
 
 /**
  * Fill `out` with normalized blend weights for a climate point. Returns index of the dominant biome.
@@ -271,9 +271,9 @@ export function biomeWeights(t: number, m: number, v: number, out: Float32Array,
   let sum = 0, best = 0, bestW = -1;
   const inv = 1 / (2 * BIOME_SIGMA * BIOME_SIGMA);
   for (let i = 0; i < BIOMES.length; i++) {
-    const b = BIOMES[i];
-    const dt = t - b.t, dm = m - b.m, dv = (v - BV[i]) * VARIANT_WEIGHT;
-    const w = Math.exp(-(dt * dt + dm * dm + dv * dv) * inv) + 1e-7;
+    const dt = t - BT[i], dm = m - BM[i], dv = (v - BV[i]) * VARIANT_WEIGHT;
+    const e = (dt * dt + dm * dm + dv * dv) * inv;
+    const w = (e < 16 ? Math.exp(-e) : 0) + 1e-7; // most biomes are far away in climate
     out[i] = w;
     sum += w;
     if (w > bestW) { bestW = w; best = i; }
