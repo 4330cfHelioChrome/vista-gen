@@ -2,11 +2,27 @@
 
 Fly through endless, procedurally generated landscapes in the browser — the feeling of
 Minecraft with shaders + terrain-overhaul mods + a far-distance LOD renderer, but with smooth,
-realistic terrain.
+realistic terrain. It can also load **real places on Earth**.
 
 **Live:** https://4330cfheliochrome.github.io/vista-gen/
 
 ## Features
+
+### Real Earth (inspired by Tellus)
+- **World: Real Earth** loads real terrain at 1:1 scale, for any place between 60 S and 84 N: pick one
+  of 26 landmarks, or enter `latitude, longitude` or a map link containing `@lat,lon`. Teleport picks
+  a random landmark. Height scale: 1x (true) to 3x.
+- **Untouched nature**: no cities, roads or farmland. Real temperature and rain choose the biomes, so a
+  place shows the vegetation that would grow there without people; the vegetation year, seed spread,
+  fires and so on work as in generated worlds. The tree line follows the warmest month (10 C).
+- **Water**: sea, lakes and wide rivers. The elevation data levels lakes to one exact height, so level
+  areas become water, with a bed that deepens away from the shore. Narrow rivers and small ponds are
+  missing. Land far below sea level (Dead Sea, Death Valley, Caspian...) is supported.
+- **Data is streamed** straight from public storage: no server, no API key. The source is mostly 30 m
+  data; finer relief is added as noise. If a download fails, coarser data stands in and the app tries again.
+- Known limits: heights are only as good as the source (steep needles are smoothed; some flat valley
+  floors may show up as a lake); climate cells are about 50 km wide; flying far north or south of the
+  chosen place slowly distorts the scale (map projection) - pick a new place instead.
 
 ### Terrain (inspired by JJThunder To The Max and Lithosphere)
 - **Spline-shaped terrain** driven by three large noise fields, as in modern Minecraft world
@@ -157,6 +173,7 @@ realistic terrain.
 | P | Screenshot |
 
 URL hash stores the view: `#seed=vista&x=…&y=…&z=…&yaw=…&pitch=…&t=…&yr=…` (`t` = hour, `yr` = vegetation year) (use **Copy link**).
+Real places use `#earth=lat,lon&hs=1&…` instead of `seed` (`hs` = height scale); `x` / `z` are meters east / south of that place.
 
 ## Run locally
 
@@ -173,6 +190,7 @@ npm run dev
 Open the printed `http://localhost:5173` URL. Other scripts:
 
 - `npm run build` — type-check and build the static site into `dist/`.
+- `npm test` — tests of the Real Earth data handling (Node's built-in test runner, offline).
 - `npm run preview` — serve `dist/` locally.
 - `npm run preview-map -- <seed> <sizeKm> <out.png> [year] [x] [z]` — render a top-down biome map of a seed
   (for tuning the generator without a browser).
@@ -187,6 +205,9 @@ src/world/noise.ts         Seeded PRNG, simplex fBm / ridged noise helpers
 src/world/biomes.ts        Biome table (climate center, grass / foliage / patch colors, species mix, terrain shaping)
 src/world/species.ts       Plant species table (kind, leaf color, foliage tint, impostor shape)
 src/world/generator.ts     Height + climate function: continents, mountains, rivers, dunes, mesas
+src/world/earth.ts         Real terrain: elevation tiles, climate -> biome axes, sea and lakes
+src/world/places.ts        Landmark list with viewpoints
+src/world/png.ts           Small PNG reader with exact values (heights are stored as colors)
 src/world/traits.ts        Life traits per species: seed radius, growth, life span, vigor, fire resistance
 src/world/ecology.ts       Succession model: soil, light, moisture feedback, climate drift, fires, plant lives
 src/world/tileBuilder.ts   Builds one terrain tile mesh + vegetation instances
@@ -204,6 +225,11 @@ src/render/impostors.ts    Low-poly distant tree impostors
 src/render/grass.ts        Instanced grass tufts and flowers near the camera
 src/controls/flyControls.ts  Free-flight camera
 scripts/preview-map.ts     Top-down map renderer (Node)
+scripts/bake-earth.py      Makes the two maps in public/earth/ (Python; only needed to update them)
+public/earth/climate.png   World map of temperature and rain
+public/earth/land.png      World map of sea / coast / inland
+tests/earth.test.ts        Tests for Real Earth
+docs/superpowers/          Design and plan of Real Earth
 public/favicon.svg         Site icon: a 'V' drawn as contour lines with a sun (copied as-is by Vite)
 .github/workflows/deploy.yml  Builds and deploys to GitHub Pages
 licenses/PHOTON_LICENSE.txt  License of Photon Shaders (water code adapted from it)
@@ -221,6 +247,14 @@ licenses/PHOTON_LICENSE.txt  License of Photon Shaders (water code adapted from 
 - **Web Workers** — background threads; terrain generation runs there so the frame rate stays
   smooth while new land streams in.
 
+### Data sources (Real Earth)
+
+- **Elevation**: [Terrain Tiles](https://registry.opendata.aws/terrain-tiles/) (Mapzen / Tilezen Joerd) on
+  AWS Open Data, built from SRTM, GMTED2010, NED / 3DEP, ETOPO1, EU-DEM, ArcticDEM, LINZ and others:
+  [full attribution](https://github.com/tilezen/joerd/blob/master/docs/attribution.md).
+- **Climate**: NASA POWER project (MERRA-2 climatology), NASA Langley Research Center.
+- **Coastlines**: [Natural Earth](https://www.naturalearthdata.com/) (public domain).
+
 ### Credits and references
 
 The terrain, biome and LOD design takes inspiration from the public descriptions of these
@@ -232,7 +266,8 @@ independently for smooth (non-voxel) terrain:
 [Voxy](https://modrinth.com/project/voxy),
 [Voxygen](https://modrinth.com/project/voxy-worldgen),
 [Distant Horizons](https://modrinth.com/project/distanthorizons),
-[Distant Horizons SeedGen](https://modrinth.com/project/distant-horizons-seedgen).
+[Distant Horizons SeedGen](https://modrinth.com/project/distant-horizons-seedgen),
+[Tellus](https://modrinth.com/mod/tellus) (the idea of Real Earth mode).
 
 The water shading adapts portions of
 [Photon Shaders](https://github.com/sixthsurge/photon) by SixthSurge (ripple height field and
@@ -253,6 +288,8 @@ GitHub Actions**.
 
 ## Changelog
 
+- **v0.8** - Real Earth: real terrain, climate, sea and lakes for places worldwide, with landmarks,
+  coordinates, height scale and shareable links.
 - **v0.7** - Species traits: seed dispersal radius, growth, life span, vigor, fire resistance; species
   spread from mother trees and burn edges. Performance, above all in young forests: about half
   the triangles, plant models built in a worker (they froze the page for up to 0.3 s),
