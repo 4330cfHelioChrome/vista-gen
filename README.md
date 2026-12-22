@@ -102,6 +102,19 @@ realistic terrain. It can also load **real places on Earth**.
   first, reusing the stored terrain samples. All of it is a pure function of seed, position and
   year, so the same link always shows the same forest.
 
+### Birds
+- **17 kinds of birds** live where they fit, in generated worlds and on Real Earth. Temperature,
+  moisture, altitude, relief, trees and nearby water decide who comes: golden eagles in the mountains;
+  gulls and terns on coasts, albatrosses out at sea, pelicans on warm shores; geese, ducks, cranes and
+  flamingos on wet land; vultures in dry heat; hawks, starlings, swallows, ravens and finches inland;
+  macaws in jungles; owls at night, when the others roost.
+- **Seven ways to fly**: circling in rising air with still wings, looping over the shore, skimming the
+  waves, V formations, folding starling clouds, quick zigzags, and flapping from place to place. Birds
+  lean into turns, beat their wings to climb, keep above ground and water, and avoid the camera.
+- Each kind has its own low-poly model (wing shape, "finger" feathers, forked tail, long neck or legs,
+  colors); wings bend at shoulder and wrist in the vertex shader. Birds are drawn larger than life,
+  more so far away, to stay visible. The info box lists the kinds nearby; the **Birds** box turns them off.
+
 ### Trees (procedural)
 - **41 plant species grown by an algorithm** (`src/render/treeGen.ts`), not hand-made meshes:
   spruce, fir, Douglas fir, Scots pine, ponderosa pine, larch, redwood, cedar, cypress, bald
@@ -190,7 +203,7 @@ npm run dev
 Open the printed `http://localhost:5173` URL. Other scripts:
 
 - `npm run build` — type-check and build the static site into `dist/`.
-- `npm test` — tests of the Real Earth data handling (Node's built-in test runner, offline).
+- `npm test` — tests of the Real Earth data handling and the birds (Node's built-in test runner, offline).
 - `npm run preview` — serve `dist/` locally.
 - `npm run preview-map -- <seed> <sizeKm> <out.png> [year] [x] [z]` — render a top-down biome map of a seed
   (for tuning the generator without a browser).
@@ -205,6 +218,8 @@ src/world/noise.ts         Seeded PRNG, simplex fBm / ridged noise helpers
 src/world/biomes.ts        Biome table (climate center, grass / foliage / patch colors, species mix, terrain shaping)
 src/world/species.ts       Plant species table (kind, leaf color, foliage tint, impostor shape)
 src/world/generator.ts     Height + climate function: continents, mountains, rivers, dunes, mesas
+src/world/birdSpecies.ts   Bird kinds: habitat, group size, flight style, shape and colors
+src/render/birds.ts        Bird models, wing animation and flight behavior
 src/world/earth.ts         Real terrain: elevation tiles, climate -> biome axes, sea and lakes
 src/world/places.ts        Landmark list with viewpoints
 src/world/png.ts           Small PNG reader with exact values (heights are stored as colors)
@@ -229,6 +244,7 @@ scripts/bake-earth.py      Makes the two maps in public/earth/ (Python; only nee
 public/earth/climate.png   World map of temperature and rain
 public/earth/land.png      World map of sea / coast / inland
 tests/earth.test.ts        Tests for Real Earth
+tests/birds.test.ts        Tests for bird habitats, models and flight
 docs/superpowers/          Design and plan of Real Earth
 public/favicon.svg         Site icon: a 'V' drawn as contour lines with a sun (copied as-is by Vite)
 .github/workflows/deploy.yml  Builds and deploys to GitHub Pages
@@ -288,6 +304,7 @@ GitHub Actions**.
 
 ## Changelog
 
+- **v0.9** - Birds: 17 kinds that live in fitting habitats and fly in their own ways.
 - **v0.8** - Real Earth: real terrain, climate, sea and lakes for places worldwide, with landmarks,
   coordinates, height scale and shareable links.
 - **v0.7** - Species traits: seed dispersal radius, growth, life span, vigor, fire resistance; species
