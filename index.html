@@ -6,10 +6,12 @@
     <title>Vista Gen — procedural landscapes</title>
     <link rel="icon" type="image/svg+xml" href="./favicon.svg" />
     <meta name="theme-color" content="#0b1422" />
-    <meta name="description" content="Fly through endless procedurally generated landscapes in your browser." />
+    <meta name="description" content="Fly through endless generated landscapes, or real places on Earth, in your browser." />
   </head>
   <body>
     <canvas id="view"></canvas>
+
+    <div id="veil">Loading elevation data…</div>
 
     <div id="ui">
       <section id="panel">
@@ -18,7 +20,32 @@
           <button id="toggle-panel" title="Collapse panel (H)">–</button>
         </header>
         <div id="panel-body">
-          <label class="row">Seed
+          <label class="row">World
+            <select id="world">
+              <option value="gen">Generated</option>
+              <option value="earth">Real Earth</option>
+            </select>
+          </label>
+          <div id="earth-rows" hidden>
+            <label class="row">Place
+              <select id="place"></select>
+            </label>
+            <label class="row">Latitude, longitude
+              <span class="inline">
+                <input id="coords" type="text" spellcheck="false" placeholder="37.57, 126.98 or a map link" />
+                <button id="coords-go" title="Go to these coordinates">Go</button>
+              </span>
+            </label>
+            <label class="row">Height scale
+              <select id="exag">
+                <option value="1" selected>1× (true)</option>
+                <option value="1.5">1.5×</option>
+                <option value="2">2×</option>
+                <option value="3">3×</option>
+              </select>
+            </label>
+          </div>
+          <label class="row" id="seed-row">Seed
             <span class="inline">
               <input id="seed" type="text" spellcheck="false" />
               <button id="seed-go" title="Generate">Go</button>
@@ -73,6 +100,7 @@
         <div id="biome">—</div>
         <div id="succession"></div>
         <div id="stats"></div>
+        <div id="credits" hidden>Data: <a href="https://github.com/tilezen/joerd/blob/master/docs/attribution.md" target="_blank" rel="noopener">Terrain Tiles</a> · NASA POWER · Natural Earth</div>
       </section>
       <div id="toast"></div>
     </div>
