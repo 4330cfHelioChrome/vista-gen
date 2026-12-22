@@ -1,3 +1,4 @@
+import type { EarthConfig } from '../world/earth.ts';
 import * as THREE from 'three';
 import { WorkerPool } from '../world/workerPool.ts';
 import { FLORA_MAX_TILE, IMPOSTOR_MAX_TILE, type TileData } from '../world/tileBuilder.ts';
@@ -65,6 +66,13 @@ export class Terrain {
   /** Vegetation year; tiles are regrown in the background as it moves. */
   year = START_YEAR;
   seed = 0;
+  /** Real place shown instead of a generated world. */
+  earth: EarthConfig | null = null;
+  /** Counts world changes, so results for an old world are dropped. */
+  private epoch = 0;
+  private retryTimer = 0;
+  /** The last retry got real data: the connection is back. */
+  private retried = false;
   /** Time is running: tiles may lag a few years behind. */
   playing = false;
   /** Years per second while playing. */
@@ -85,8 +93,24 @@ export class Terrain {
   /** Distance up to which full 3D trees exist (used by the canopy tint). */
   get floraDistance(): number { return FLORA_MAX_TILE * 2 * this.splitK * 0.9; }
 
-  setSeed(seed: number): void {
-    this.seed = seed;
+  /** Tiles shown with stand-in data because a download failed. */
+  get missing(): number { let n = 0; for (const t of this.tiles.values()) if (t.data?.missing) n++; return n; }
+
+  /** True once the ground within `r` meters of the camera has no gaps. */
+  covered(r: number): boolean {
+    const c = this.cam;
+    let any = false;
+    for (const t of this.tiles.values()) {
+      if (!t.wanted) continue;
+      any = true;
+      if (!t.ready && Math.hypot(Math.max(t.x - c.x, 0, c.x - t.x - t.size), Math.max(t.z - c.z, 0, c.z - t.z - t.size)) < r) return false;
+    }
+    return any;
+  }
+
+  setWorld(seed: number, earth: EarthConfig | null): void {
+    this.seed = seed; this.earth = earth; this.epoch++;
+    this.pool.slots = earth ? 3 : 1;
     for (const t of this.tiles.values()) this.dispose(t, false);
     this.tiles.clear();
     this.cache.clear();
@@ -141,7 +165,7 @@ export class Terrain {
             this.cache.delete(w.key);
             this.onReady(t, cached);
           } else {
-            const sub = this.pool.submit({ seed: this.seed, x: w.x, z: w.z, size: w.size, year: this.year, ahead: this.ahead }, 0);
+            const sub = this.pool.submit({ seed: this.seed, earth: this.earth, x: w.x, z: w.z, size: w.size, year: this.year, ahead: this.ahead }, 0);
             t.job = sub.job;
             const tile = t;
             sub.promise.then((d) => this.onReady(tile, d));
@@ -162,6 +186,8 @@ export class Terrain {
     }
     this.prefetchTimer += dt;
     if (this.prefetchTimer > 0.5) { this.prefetchTimer = 0; this.prefetch(velocity); }
+    this.retryTimer += dt;
+    if (this.retryTimer > 4) { this.retryTimer = 0; this.retry(); }
     this.regrowTimer += dt;
     if (this.regrowTimer > 0.1) { this.regrowTimer = 0; this.regrow(); }
     // Vegetation updates are collected and uploaded a few times a second.
@@ -171,6 +197,29 @@ export class Terrain {
     const turned = this.dir.dot(this.viewDir) < Math.cos(0.2);
     const models = this.r.vegetation.outdated || this.r.midVegetation.outdated || this.r.farVegetation.outdated;
     if (turned || (models && this.refreshTimer > 0.15) || (this.floraDirty && this.refreshTimer > 0.15) || (this.grown && this.refreshTimer > 0.35)) this.refreshInstances(camera);
+  }
+
+  /** Ask again for tiles whose data failed to load; the stand-in stays until the real one is here. */
+  private retry(): void {
+    const bad = [...this.tiles.values()].filter((t) => t.wanted && t.ready && t.data?.missing);
+    if (bad.some((t) => t.regrow)) return; // still asking
+    const dist = (t: Tile) => Math.hypot(t.x + t.size / 2 - this.cam.x, t.z + t.size / 2 - this.cam.z);
+    const due = bad.sort((a, b) => dist(a) - dist(b)).slice(0, this.retried ? 80 : 8); // a few first, to test the connection
+    this.retried = false;
+    for (const t of due) {
+      const { promise, job } = this.pool.submit({ seed: this.seed, earth: this.earth, x: t.x, z: t.z, size: t.size, year: this.year, ahead: this.ahead }, 100);
+      t.regrow = job;
+      promise.then((d) => {
+        t.regrow = null;
+        if (d.missing) return;
+        this.retried = true;
+        if (this.tiles.get(t.key) !== t) return;
+        this.dispose(t, false);
+        t.mesh = t.water = null; t.ready = false;
+        this.onReady(t, d);
+      });
+    }
+    if (due.length) this.pool.pump();
   }
 
   private get ahead(): number { return this.playing ? 25 * Math.max(1, this.speed / 8) : 10; }
@@ -196,7 +245,7 @@ export class Terrain {
     }
     due.sort((a, b) => b.score - a.score);
     for (const { t } of due.slice(0, free)) {
-      const { promise, job } = this.pool.submit({ seed: this.seed, x: t.x, z: t.z, size: t.size, year: this.year, ahead: this.ahead, base: t.data!.base }, 500);
+      const { promise, job } = this.pool.submit({ seed: this.seed, earth: this.earth, x: t.x, z: t.z, size: t.size, year: this.year, ahead: this.ahead, base: t.data!.base }, 500);
       t.regrow = job;
       promise.then((d) => {
         t.regrow = null;
@@ -227,13 +276,13 @@ export class Terrain {
       .slice(0, 6);
     for (const w of want) {
       this.prefetching.add(w.key);
-      const seed = this.seed;
-      this.pool.submit({ seed, x: w.x, z: w.z, size: w.size, year: this.year, ahead: this.ahead }, 1000 + w.dist / w.size).promise.then((d) => {
+      const epoch = this.epoch;
+      this.pool.submit({ seed: this.seed, earth: this.earth, x: w.x, z: w.z, size: w.size, year: this.year, ahead: this.ahead }, 1000 + w.dist / w.size).promise.then((d) => {
+        if (epoch !== this.epoch) return;
         this.prefetching.delete(w.key);
-        if (seed !== this.seed) return;
         const t = this.tiles.get(w.key);
         if (t && !t.ready) { if (t.job) this.pool.cancel(t.job); this.onReady(t, d); }
-        else if (!t) this.remember(w.key, d);
+        else if (!t && !d.missing) this.remember(w.key, d);
       });
     }
     this.pool.pump();
@@ -369,6 +418,6 @@ export class Terrain {
     if (t.regrow) this.pool.cancel(t.regrow);
     if (t.mesh) { this.group.remove(t.mesh); t.mesh.geometry.dispose(); }
     if (t.water) { this.group.remove(t.water); t.water.geometry.dispose(); }
-    if (keep && t.data) this.remember(t.key, t.data);
+    if (keep && t.data && !t.data.missing) this.remember(t.key, t.data);
   }
 }
