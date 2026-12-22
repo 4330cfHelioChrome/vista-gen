@@ -59,7 +59,6 @@ const WILD = [0xf2e35c, 0xffffff, 0xc884e8, 0x6f8cf0, 0xf07a5a];
 const ALPINE = [0x7a6ff0, 0xf5f0ff, 0xf2d64b, 0xe86fa8];
 const DRY = [0xf0b040, 0xe8d070, 0xd46a3a];
 const PINKS = [0xf6b6d0, 0xffffff, 0xf08cb8];
-const LAVENDER = [0x8f6fd8, 0xa58ae6, 0x7a5cc8];
 const POPPY = [0xe8402a, 0xf2e35c, 0xffffff, 0x6f8cf0, 0xe86fa8, 0xf0a030];
 const PRAIRIE = [0xc884e8, 0xf2e35c, 0xf07a5a, 0xffffff];
 const TROPIC = [0xe0405a, 0xf07a2a, 0xffffff];
@@ -200,9 +199,6 @@ export const BIOMES: Biome[] = [
   { name: 'Mediterranean shrubland', t: 0.74, m: 0.3, v: 0.15, grass: 0xcfca79, foliage: 0x95b04d, rock: 0xb0a080, canopy: 0.12, cover: 0.5,
     flowers: 0.1, flowerColors: [0xd070e0, 0xffffff, 0xf2d64b], patch: [RED_EARTH, 0.25],
     flora: { [Sp.Bush]: 10, [Sp.DryBush]: 4, [Sp.Olive]: 1, [Sp.Cypress]: 1, [Sp.Boulder]: 0.8 }, hills: 0.9 },
-  { name: 'Lavender hills', t: 0.68, m: 0.32, v: 0.9, grass: 0xa8a090, foliage: 0x95a060, ground: 0x8a7c9a, rock: 0xa89a82, canopy: 0.1, cover: 0.5,
-    flowers: 1, flowerColors: LAVENDER,
-    flora: { [Sp.Olive]: 2, [Sp.Cypress]: 1.5, [Sp.Bush]: 2 }, hills: 1.0 },
   { name: 'Mediterranean steppe', t: 0.76, m: 0.22, v: 0.5, grass: 0xe1c781, foliage: 0xa39660, rock: 0xa89676, canopy: 0.04, cover: 0.7,
     flowers: 0.06, flowerColors: DRY,
     flora: { [Sp.Olive]: 1.5, [Sp.DryBush]: 4, [Sp.Boulder]: 1 }, hills: 0.7 },
