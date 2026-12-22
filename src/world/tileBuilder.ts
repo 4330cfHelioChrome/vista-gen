@@ -1,6 +1,7 @@
 import { World, makeSample } from './generator.ts';
-import { BIOMES, BIOME_GROUND, BIOME_ROCK, BIOME_FOLIAGE, BIOME_PATCH, hexToLinear } from './biomes.ts';
-import { SPECIES, SPECIES_COUNT, Sp, VARIANTS } from './species.ts';
+import { BIOMES, biomeWeights, BIOME_GROUND, BIOME_ROCK, BIOME_FOLIAGE, BIOME_PATCH, hexToLinear } from './biomes.ts';
+import { SPECIES, SPECIES_COUNT, Sp, MODELS, STAGE_HEIGHT, modelFor, stageOf } from './species.ts';
+import { Ecology, GROWTH, MAX_YEAR, deathOf, START_YEAR, heightShare, makeSite, makeState, slotLife, succession, type Life } from './ecology.ts';
 import { Noise, hash2, smoothstep, clamp, lerp } from './noise.ts';
 
 /** Grid segments per tile side. Every LOD level uses the same count, so a tile half the size has twice the detail. */
@@ -20,8 +21,10 @@ export const IMPOSTOR_CELL = 24;
 export const GRASS_MAX_TILE = 128;
 export const GRASS_CELL = 1.1;
 
-export const FLORA_STRIDE = 20;
+export const FLORA_STRIDE = 24;
 export const IMPOSTOR_STRIDE = 8;
+
+const BASE_LAYERS = 12;
 
 export interface TileRequest {
   seed: number;
@@ -29,9 +32,18 @@ export interface TileRequest {
   x: number;
   z: number;
   size: number;
+  /** Vegetation year (0 = bare ground), see ecology.ts. */
+  year: number;
+  /** Plants that sprout within this many years are already listed; the shader shows them in time. */
+  ahead: number;
+  /** Static fields from an earlier build of this tile: only the vegetation has to be redone. */
+  base?: Float32Array;
 }
 
 export interface TileData {
+  year: number;
+  /** Terrain samples that never change with time (BASE_LAYERS vertex layers, then the height grid). */
+  base: Float32Array;
   positions: Float32Array; // local to tile origin
   normals: Float32Array;
   ground: Float32Array;
@@ -51,8 +63,9 @@ export interface TileData {
   /** Per water vertex: current x, current z (m/s) and water depth (m). */
   waterData: Float32Array;
   /**
-   * Per plant, FLORA_STRIDE floats: model key (species * VARIANTS + variant), its instance
-   * matrix (16, column-major, ready for the GPU) and leaf tint r, g, b. Sorted by key.
+   * Per plant, FLORA_STRIDE floats: model key (species * MODELS + model), its full-grown instance
+   * matrix (16, column-major, ready for the GPU), leaf tint r, g, b and its life: year of birth,
+   * year of death, growth rate, height share of its model (the shader grows it). Sorted by key.
    * Matrices are composed here in the worker so the main thread only copies them.
    */
   flora: Float32Array;
@@ -69,6 +82,7 @@ const lin = hexToLinear;
 const BEACH = lin(0xd9c99a), GRAVEL = lin(0x8d8b84), MUD = lin(0x5b5440), SEABED = lin(0x9d8f6c), DEEP = lin(0x3b4a4a);
 const ALPINE_GRASS = lin(0x77904c), SCREE = lin(0x8a8781), SCREE_ROCK = lin(0x77736d);
 const BASALT = lin(0x3a3633), ASH = lin(0x5d5750), BASALT_ROCK = lin(0x2c2927), SCORIA = lin(0x6b3a2a);
+const BARE = lin(0x857458), CHAR = lin(0x2a2622);
 const LIMESTONE = lin(0xa39c8a);
 const ALPINE_FLOWERS = [0x7a6ff0, 0xf5f0ff, 0xf2d64b, 0xe86fa8].map(lin);
 
@@ -92,12 +106,12 @@ const IS_LOW = SPECIES.map((s) => (s.kind === 'low' ? 1 : 0));
 const TREE_SPECIES = SPECIES.map((_, i) => i).filter((i) => SPECIES[i].impostor >= 0);
 const LEAF = SPECIES.map((s) => hexToLinear(s.leaf));
 
-interface Fields { world: World; stand: Noise; clump: Noise }
+interface Fields { world: World; stand: Noise; clump: Noise; eco: Ecology }
 const worlds = new Map<number, Fields>();
 function getFields(seed: number): Fields {
   let w = worlds.get(seed);
   if (!w) {
-    w = { world: new World(seed), stand: new Noise(seed ^ 0x2f17), clump: new Noise(seed ^ 0x6b43) };
+    w = { world: new World(seed), stand: new Noise(seed ^ 0x2f17), clump: new Noise(seed ^ 0x6b43), eco: new Ecology(seed) };
     worlds.clear(); worlds.set(seed, w);
   }
   return w;
@@ -119,12 +133,23 @@ export function zones(t: number, h: number, out: Zones): Zones {
   return out;
 }
 
+/** Blended grass cover at a vertex. */
+function GRASS_AT(W: Float32Array, v: number, nb: number): number {
+  let a = 0;
+  for (let k = 0; k < nb; k++) a += GRASS[k] * W[v * nb + k];
+  return a;
+}
+
 /** Per-vertex data the placement passes need. */
 interface Grid {
   R: number; G: number; step: number; nb: number;
   H: Float32Array; WATER: Float32Array; W: Float32Array; T: Float32Array; M: Float32Array;
   RIV: Float32Array; VOL: Float32Array; KAR: Float32Array; N: Float32Array; params: Float32Array; ground: Float32Array;
   foliage: Float32Array; F: Fields;
+  /** Site climate without vegetation effects: input of the succession model. */
+  T0: Float32Array; M0: Float32Array; V0: Float32Array; VAL: Float32Array;
+  /** Succession state in the tile's year. */
+  COV: Float32Array; MAT: Float32Array; POT: Float32Array; HERB: Float32Array;
 }
 
 export function buildTile(req: TileRequest): TileData {
@@ -139,16 +164,41 @@ export function buildTile(req: TileRequest): TileData {
   const T = new Float32Array(vCount), M = new Float32Array(vCount), RIV = new Float32Array(vCount);
   const VOL = new Float32Array(vCount), KAR = new Float32Array(vCount), LAKE = new Float32Array(vCount), MTN = new Float32Array(vCount);
   const WATER = new Float32Array(vCount), FX = new Float32Array(vCount), FZ = new Float32Array(vCount);
+  const T0 = new Float32Array(vCount), M0 = new Float32Array(vCount), V0 = new Float32Array(vCount), VAL = new Float32Array(vCount);
+  const COV = new Float32Array(vCount), MAT = new Float32Array(vCount), POT = new Float32Array(vCount), HERB = new Float32Array(vCount), BURN = new Float32Array(vCount);
   const s = makeSample();
+  const year = clamp(req.year ?? START_YEAR, 0, MAX_YEAR);
+  const site = makeSite(), st = makeState(), wv = new Float32Array(nb);
+  // Plants colonize old lava from below: the bare zone starts lower at first and retreats upward.
+  const lava = 0.4 * smoothstep(START_YEAR, MAX_YEAR, year) - 0.12 * (1 - smoothstep(0, START_YEAR, year));
 
+  const known = req.base !== undefined;
+  const base = req.base ?? new Float32Array(vCount * BASE_LAYERS + G * G);
   for (let j = 0; j < G; j++) {
     for (let i = 0; i < G; i++) {
-      world.sample(req.x + (i - 1) * step, req.z + (j - 1) * step, s);
+      const hi = vCount * BASE_LAYERS + j * G + i;
+      if (known) s.h = base[hi];
+      else { world.sample(req.x + (i - 1) * step, req.z + (j - 1) * step, s); base[hi] = s.h; s.h = base[hi]; }
       H[j * G + i] = s.h;
       if (i >= 1 && i <= R + 1 && j >= 1 && j <= R + 1) {
         const v = (j - 1) * (R + 1) + (i - 1);
-        W.set(s.w, v * nb);
-        T[v] = s.t; M[v] = s.m; RIV[v] = s.river; VOL[v] = s.volcano; KAR[v] = s.karst; LAKE[v] = s.lake; MTN[v] = s.mountain;
+        const b = v * BASE_LAYERS;
+        if (!known) {
+          base[b] = s.t; base[b + 1] = s.m; base[b + 2] = s.v; base[b + 3] = s.valley; base[b + 4] = s.river; base[b + 5] = s.volcano;
+          base[b + 6] = s.karst; base[b + 7] = s.lake; base[b + 8] = s.mountain; base[b + 9] = s.water; base[b + 10] = s.fx; base[b + 11] = s.fz;
+        }
+        // Always continue from the stored (32-bit) values, so a regrown tile matches a fresh one exactly.
+        s.t = base[b]; s.m = base[b + 1]; s.v = base[b + 2]; s.valley = base[b + 3]; s.river = base[b + 4]; s.volcano = base[b + 5];
+        s.karst = base[b + 6]; s.lake = base[b + 7]; s.mountain = base[b + 8]; s.water = base[b + 9]; s.fx = base[b + 10]; s.fz = base[b + 11];
+        const wx = req.x + (i - 1) * step, wz = req.z + (j - 1) * step;
+        T0[v] = s.t; M0[v] = s.m; V0[v] = s.v; VAL[v] = s.valley;
+        F.eco.state(F.eco.site(wx, wz, s.t, s.m, s.v, s.valley, year, site), year, st);
+        biomeWeights(st.t, st.m, site.v, wv, true);
+        W.set(wv, v * nb);
+        COV[v] = st.cover; MAT[v] = st.maturity; POT[v] = st.potential; HERB[v] = st.herbs;
+        BURN[v] = st.severity * (1 - smoothstep(4, 30, st.fireAge));
+        T[v] = st.t; M[v] = st.m; RIV[v] = s.river;
+        VOL[v] = s.volcano > 0 ? clamp(s.volcano - lava * (1 - smoothstep(0.6, 0.9, s.volcano)), 0, 1) : 0; KAR[v] = s.karst; LAKE[v] = s.lake; MTN[v] = s.mountain;
         WATER[v] = s.water > s.h - 0.01 && Number.isFinite(s.water) ? s.water : -1e9;
         FX[v] = s.fx; FZ[v] = s.fz;
       }
@@ -240,6 +290,14 @@ export function buildTile(req: TileRequest): TileData {
         pr += pc[0] * pc[3] * w; pg += pc[1] * pc[3] * w; pb += pc[2] * pc[3] * w; pa += pc[3] * w;
         canopy += CANOPY[k] * w; strata += STRATA[k] * w;
       }
+      // Vegetation cover: bare soil before the herbs arrive, charred ground after a fire,
+      // forest canopy only as far as trees have closed it.
+      const mixG = (c: [number, number, number], a: number) => { gr += (c[0] - gr) * a; gg += (c[1] - gg) * a; gb += (c[2] - gb) * a; };
+      const green = smoothstep(0.02, 0.2, GRASS_AT(W, v, nb));
+      mixG(BARE, (1 - HERB[v]) * 0.85 * green);
+      mixG(CHAR, BURN[v] * 0.75 * Math.max(green, POT[v]));
+      canopy *= COV[v] * (0.55 + 0.45 * MAT[v]);
+      pa *= 0.3 + 0.7 * COV[v]; // forest litter needs a forest
       foliage[v * 3] = fr; foliage[v * 3 + 1] = fg; foliage[v * 3 + 2] = fb;
       if (pa > 1e-4) { patch[v * 4] = pr / pa; patch[v * 4 + 1] = pg / pa; patch[v * 4 + 2] = pb / pa; }
       const mix3 = (c: [number, number, number], a: number, rockToo?: [number, number, number]) => {
@@ -258,7 +316,7 @@ export function buildTile(req: TileRequest): TileData {
       if (VOL[v] > 0) {
         mix3(ASH, smoothstep(0.0, 0.5, VOL[v]), BASALT_ROCK);
         mix3(BASALT, smoothstep(0.5, 0.8, VOL[v]));
-        mix3(SCORIA, smoothstep(0.88, 0.97, VOL[v]) * 0.8);
+        mix3(SCORIA, smoothstep(0.8, 1, VOL[v]) * 0.6);
         canopy *= 1 - smoothstep(0.1, 0.4, VOL[v]);
         strata *= 1 - VOL[v];
       }
@@ -344,14 +402,14 @@ export function buildTile(req: TileRequest): TileData {
     }
   }
 
-  const grid: Grid = { R, G, step, nb, H, WATER, W, T, M, RIV, VOL, KAR, N: normals, params, ground, foliage, F };
+  const grid: Grid = { R, G, step, nb, H, WATER, W, T, M, RIV, VOL, KAR, N: normals, params, ground, foliage, F, T0, M0, V0, VAL, COV, MAT, POT, HERB };
   const flora = req.size <= FLORA_MAX_TILE ? placeFlora(req, grid) : new Float32Array(0);
   const impostors = req.size > FLORA_MAX_TILE && req.size <= IMPOSTOR_MAX_TILE ? placeImpostors(req, grid) : new Float32Array(0);
   let grass: Float32Array = new Float32Array(0), flowers: Float32Array = new Float32Array(0);
   if (req.size <= GRASS_MAX_TILE) [grass, flowers] = placeGrass(req, grid);
 
   return {
-    positions, normals, ground, rock, params, patch, foliage, morph, index: new Uint16Array(idx),
+    year, base, positions, normals, ground, rock, params, patch, foliage, morph, index: new Uint16Array(idx),
     waterPos: new Float32Array(wp), waterIndex: new Uint32Array(wi), waterData: new Float32Array(wd),
     flora, impostors, grass, flowers, minY: minY - skirt, maxY,
   };
@@ -368,18 +426,18 @@ function surface(g: Grid, fx: number, fz: number): number {
 
 /** Blended per-hectare density of every species at a vertex, with zone / landform rules applied. */
 interface Local { groves: number; size: number }
-function floraDensity(g: Grid, v: number, h: number, out: Float32Array, z: Zones, loc: Local): void {
+function floraDensity(g: Grid, v: number, W: Float32Array, wo: number, t: number, h: number, out: Float32Array, z: Zones, loc: Local): void {
   out.fill(0);
   loc.groves = 0; loc.size = 0;
   for (let k = 0; k < g.nb; k++) {
-    const w = g.W[v * g.nb + k];
-    if (w < 0.01) { continue; }
+    const w = W[wo + k];
+    if (w < 0.004) continue;
     const fd = FLORA_DENS[k];
     for (const f of BIOME_SPECIES[k]) out[f] += fd[f] * w;
     loc.groves += GROVES[k] * w; loc.size += SIZE[k] * w;
   }
   loc.size = loc.size || 1;
-  zones(g.T[v], h, z);
+  zones(t, h, z);
   const ny = g.N[v * 3 + 1];
   const slopeTrees = smoothstep(0.76, 0.9, ny);
   const vol = smoothstep(0.15, 0.45, g.VOL[v]);
@@ -428,61 +486,130 @@ function leafTint(f: number, fol: Float32Array, v: number, jitter: number, out: 
   }
 }
 
+/**
+ * Individual plants. Every 4 m cell is a slot holding one plant after another: a seed
+ * arrives, its species is drawn from what establishes at this succession stage *in its
+ * birth year*, it grows, dies of age or in a fire, and the gap is seeded again. A plant's
+ * identity is fixed at birth, so forests change species only as fast as trees are replaced.
+ */
 function placeFlora(req: TileRequest, g: Grid): Float32Array {
-  const { R, step, F } = g;
+  const { R, step, F, nb } = g;
+  const year = clamp(req.year ?? START_YEAR, 0, MAX_YEAR);
   const cells = Math.round(req.size / FLORA_CELL);
   const cx0 = Math.round(req.x / FLORA_CELL), cz0 = Math.round(req.z / FLORA_CELL);
   const out: number[] = [];
   const cellArea = (FLORA_CELL * FLORA_CELL) / 10000;
-  const dens = new Float32Array(SPECIES_COUNT);
+  const dens = new Float32Array(SPECIES_COUNT), wv = new Float32Array(nb);
   const z: Zones = { sub: 0, alp: 0, scree: 0, snow: 0 };
   const loc: Local = { groves: 0, size: 1 };
   const tint = [1, 1, 1];
+  const site = makeSite(), state = makeState();
+  const life: Life = { birth: 0, death: 0, next: 0, id: 0, burnt: -1 };
+  const seed = req.seed;
+
+  /** Species that establishes in this slot in the plant's birth year (-1: none), plus its stand. */
+  let edge = 1;
+  const establish = (v: number, h: number, px: number, pz: number, birth: number, r: number): number => {
+    F.eco.state(site, birth, state);
+    biomeWeights(state.t, state.m, site.v, wv, true);
+    floraDensity(g, v, wv, 0, state.t, h, dens, z, loc);
+    succession(dens, state);
+    const st = stand(F, px, pz, loc.groves);
+    edge = st.edge;
+    let acc = 0;
+    for (let f = 0; f < SPECIES_COUNT; f++) {
+      if (dens[f] === 0) continue;
+      let d = dens[f] * clump(F, f, px, pz);
+      if (IS_TREE[f]) d *= st.mask * TREE_DENSITY;
+      else if (f === Sp.Bush || f === Sp.Fern) d *= lerp(1.4, 0.8, st.edge); // undergrowth thrives at stand edges
+      acc += d * cellArea;
+      if (r < acc) return f;
+    }
+    return -1;
+  };
+
   for (let cj = 0; cj < cells; cj++) {
     for (let ci = 0; ci < cells; ci++) {
       const gx = cx0 + ci, gz = cz0 + cj;
-      const r0 = hash2(gx, gz, req.seed);
+      const r0 = hash2(gx, gz, seed);
       if (r0 > MAX_PER_CELL) continue;
-      const px = (gx + hash2(gx, gz, req.seed + 1)) * FLORA_CELL;
-      const pz = (gz + hash2(gx, gz, req.seed + 2)) * FLORA_CELL;
+      const px = (gx + hash2(gx, gz, seed + 1)) * FLORA_CELL;
+      const pz = (gz + hash2(gx, gz, seed + 2)) * FLORA_CELL;
       const fx = (px - req.x) / step, fz = (pz - req.z) / step;
       const h = surface(g, fx, fz);
       const v = Math.round(fz) * (R + 1) + Math.round(fx);
       if (h < 1.6 || h < g.WATER[v] + 0.8 || g.RIV[v] > 0.2) continue;
-      floraDensity(g, v, h, dens, z, loc);
-      const st = stand(F, px, pz, loc.groves);
-      let acc = 0, type = -1;
-      for (let f = 0; f < SPECIES_COUNT; f++) {
-        if (dens[f] === 0) continue;
-        let d = dens[f] * clump(F, f, px, pz);
-        if (IS_TREE[f]) d *= st.mask * TREE_DENSITY;
-        else if (f === Sp.Bush || f === Sp.Fern) d *= lerp(1.4, 0.8, st.edge); // undergrowth thrives at stand edges
-        acc += d * cellArea;
-        if (r0 < acc) { type = f; break; }
+      F.eco.site(px, pz, g.T0[v], g.M0[v], g.V0[v], g.VAL[v], year + req.ahead + 500, site);
+
+      const emit = (type: number, birth: number, death: number, rate: number, id: number) => {
+        const s = seed + id * 31;
+        const tree = IS_TREE[type] === 1;
+        // Full-grown size: genes and site; smaller at stand edges and near the tree line.
+        let hs = (0.75 + 0.4 * hash2(gx, gz, s + 3)) * (tree ? loc.size * (0.7 + 0.3 * edge) : 0.8 + 0.4 * hash2(gx, gz, s + 9));
+        if (tree && z.sub > 0.2) hs *= 1 - z.sub * 0.4;
+        const ws = hs * (0.8 + 0.4 * hash2(gx, gz, s + 6));
+        const share = heightShare(year + 1 - birth, rate);
+        const model = modelFor(tree && type !== Sp.DeadTree ? share : 1, hash2(gx, gz, s + 5));
+        // Lean: trees tilt a little downhill and at random; low plants follow the ground.
+        const nx = g.N[v * 3], nz = g.N[v * 3 + 2];
+        const follow = tree ? 0.22 : 0.8, wob = tree ? 0.05 : 0.12;
+        const lx = nx * follow + (hash2(gx, gz, s + 7) - 0.5) * wob;
+        const lz = nz * follow + (hash2(gx, gz, s + 8) - 0.5) * wob;
+        leafTint(type, g.foliage, v, 0.85 + 0.3 * hash2(gx, gz, s + 10), tint);
+        // Hue drift per tree: some a touch warmer, some cooler.
+        const hue = (hash2(gx, gz, s + 11) - 0.5) * 0.16;
+        out.push(type * MODELS + model, px, h, pz, hs, ws, hash2(gx, gz, s + 4) * Math.PI * 2,
+          lx, lz, tint[0] * (1 + hue), tint[1], tint[2] * (1 - hue), birth, death, rate, STAGE_HEIGHT[stageOf(model)]);
+      };
+
+      slotLife(site, gx, gz, seed, year, life);
+      const { birth, death, next, id, burnt } = life;
+      const plant = (b: number, d: number, i: number) => {
+        // Each generation is a new draw; the slot filter above already used r0 < MAX_PER_CELL.
+        const type = establish(v, h, px, pz, b, i === 0 ? r0 : hash2(gx, gz, seed + 60 + i) * MAX_PER_CELL);
+        if (type < 0) return;
+        // Snags and logs are left over from older trees: they lie there, they do not grow.
+        if (type === Sp.DeadTree || type === Sp.Log) { if (b <= year) emit(type, b - 200, d, 1, i); }
+        else if (IS_TREE[type] || IS_LOW[type]) {
+          const end = deathOf(type, b, d, state.maturity, hash2(gx, gz, seed + 14 + i * 31));
+          if (end + 14 > year) emit(type, b, end, GROWTH[type], i);
+        }
+      };
+      // Rocks do not live or die: they are drawn from the first generation only.
+      {
+        const rock = IS_ROCK_SLOT(gx, gz, seed);
+        if (rock) {
+          biomeWeights(site.t, site.m, site.v, wv, true);
+          floraDensity(g, v, wv, 0, g.T0[v], h, dens, z, loc);
+          if (r0 < dens[Sp.Boulder] * clump(F, Sp.Boulder, px, pz) * cellArea * ROCK_SHARE) { emit(Sp.Boulder, -1e4, 1e6, 1, 0); continue; }
+        }
       }
-      if (type < 0) continue;
-      const tree = IS_TREE[type] === 1;
-      // Age: most trees are mature, some young; smaller at stand edges and near the tree line.
-      const age = Math.sqrt(hash2(gx, gz, req.seed + 3));
-      let hs = (0.5 + 0.65 * age) * (tree ? loc.size * (0.7 + 0.3 * st.edge) : 0.8 + 0.4 * hash2(gx, gz, req.seed + 9));
-      if (tree && z.sub > 0.2) hs *= 1 - z.sub * 0.4;
-      const ws = hs * (0.8 + 0.4 * hash2(gx, gz, req.seed + 6));
-      // Lean: trees tilt a little downhill and at random; low plants follow the ground.
-      const nx = g.N[v * 3], nz = g.N[v * 3 + 2];
-      const follow = tree ? 0.22 : 0.8, wob = tree ? 0.05 : 0.12;
-      const lx = nx * follow + (hash2(gx, gz, req.seed + 7) - 0.5) * wob;
-      const lz = nz * follow + (hash2(gx, gz, req.seed + 8) - 0.5) * wob;
-      leafTint(type, g.foliage, v, 0.85 + 0.3 * hash2(gx, gz, req.seed + 10), tint);
-      // Hue drift per tree: some a touch warmer, some cooler.
-      const hue = (hash2(gx, gz, req.seed + 11) - 0.5) * 0.16;
-      out.push(type * VARIANTS + Math.floor(hash2(gx, gz, req.seed + 5) * VARIANTS), px, h, pz, hs, ws, hash2(gx, gz, req.seed + 4) * Math.PI * 2,
-        lx, lz, tint[0] * (1 + hue), tint[1], tint[2] * (1 - hue));
+      if (birth < year + req.ahead && death + 14 > year) plant(birth, death, id);
+      if (next < year + req.ahead) {
+        slotLife(site, gx, gz, seed, next + 0.01, life);
+        if (life.birth < year + req.ahead) plant(life.birth, life.death, life.id);
+      }
+      // A burnt tree stands as a dead snag for a few decades before it falls.
+      if (burnt > 0) {
+        const falls = burnt + 8 + 30 * hash2(gx, gz, seed + 12);
+        if (year < falls + 14) {
+          slotLife(site, gx, gz, seed, burnt - 0.01, life);
+          const i = life.id;
+          if (burnt - life.birth > 30) {
+            const type = establish(v, h, px, pz, life.birth, i === 0 ? r0 : hash2(gx, gz, seed + 60 + i) * MAX_PER_CELL);
+            if (type >= 0 && IS_TREE[type]) emit(Sp.DeadTree, burnt - 200, falls, 1, i);
+          }
+        }
+      }
     }
   }
   return packFlora(out);
 }
+const ROCK_SHARE = 2;
+/** Half of the slots may hold a rock (at twice the density), so rocks and plants share the grid. */
+const IS_ROCK_SLOT = (gx: number, gz: number, seed: number) => hash2(gx, gz, seed + 13) < 1 / ROCK_SHARE;
 
-const RAW = 12; // key, x, y, z, height, width, rotation, lean x, lean z, r, g, b
+const RAW = 16; // key, x, y, z, height, width, rotation, lean x, lean z, r, g, b, birth, death, growth rate, model height share
 
 /** Sort plants by model and compose their instance matrices (same math as THREE.Matrix4.compose). */
 function packFlora(raw: number[]): Float32Array {
@@ -516,6 +643,7 @@ function packFlora(raw: number[]): Float32Array {
     out[o + 9] = (xz + wy) * ws; out[o + 10] = (yz - wx) * ws; out[o + 11] = (1 - (xx + yy)) * ws; out[o + 12] = 0;
     out[o + 13] = raw[b + 1]; out[o + 14] = raw[b + 2] - 0.15; out[o + 15] = raw[b + 3]; out[o + 16] = 1;
     out[o + 17] = raw[b + 9]; out[o + 18] = raw[b + 10]; out[o + 19] = raw[b + 11];
+    out[o + 20] = raw[b + 12]; out[o + 21] = raw[b + 13]; out[o + 22] = raw[b + 14]; out[o + 23] = raw[b + 15];
     o += FLORA_STRIDE;
   }
   return out;
@@ -535,6 +663,7 @@ function placeImpostors(req: TileRequest, g: Grid): Float32Array {
   const z: Zones = { sub: 0, alp: 0, scree: 0, snow: 0 };
   const loc: Local = { groves: 0, size: 1 };
   const tint = [1, 1, 1];
+  const state = makeState();
   const out: number[] = [];
   const area = (C * C) / 10000;
   const seed = req.seed ^ 0x1abc;
@@ -547,18 +676,21 @@ function placeImpostors(req: TileRequest, g: Grid): Float32Array {
       const v = Math.round(fz) * (R + 1) + Math.round(fx);
       const h = surface(g, fx, fz);
       if (h < 2 || h < g.WATER[v] + 1) continue;
-      floraDensity(g, v, h, dens, z, loc);
+      floraDensity(g, v, g.W, v * g.nb, g.T[v], h, dens, z, loc);
+      state.t = g.T[v]; state.cover = g.COV[v]; state.maturity = g.MAT[v]; state.potential = g.POT[v]; state.herbs = g.HERB[v];
+      const pot = state.potential, grown = pot > 0.08 ? 0.35 + 0.65 * state.maturity : 1;
+      succession(dens, state);
       const st = stand(F, px, pz, loc.groves);
       let trees = 0;
       for (const f of TREE_SPECIES) { if (dens[f] > 0) { dens[f] *= clump(F, f, px, pz) * st.mask; trees += dens[f]; } }
-      const p = Math.min(1, trees * area * 0.3);
+      const p = Math.min(1, trees * area * 0.3 * (pot > 0.08 ? state.cover : 1));
       const r = hash2(gx, gz, seed);
       if (r > p) continue;
       // Pick the species proportionally, then use its impostor shape and crown color.
       let pick = hash2(gx, gz, seed + 3) * trees, type = TREE_SPECIES[0];
       for (const f of TREE_SPECIES) { pick -= dens[f]; if (pick <= 0) { type = f; break; } }
       const S = SPECIES[type];
-      const scale = (S.height / 16) * (0.8 + hash2(gx, gz, seed + 4) * 0.5) * loc.size * (0.7 + 0.3 * st.edge) * (1 - z.sub * 0.35);
+      const scale = grown * (S.height / 16) * (0.8 + hash2(gx, gz, seed + 4) * 0.5) * loc.size * (0.7 + 0.3 * st.edge) * (1 - z.sub * 0.35);
       leafTint(type, g.foliage, v, 0.9 + 0.2 * hash2(gx, gz, seed + 5), tint);
       const L = LEAF[type];
       out.push(S.impostor, px, h, pz, scale, L[0] * tint[0], L[1] * tint[1], L[2] * tint[2]);
@@ -589,6 +721,7 @@ function placeGrass(req: TileRequest, g: Grid): [Float32Array, Float32Array] {
         dens += GRASS[k] * w; fdens += FLOWERS[k] * w;
         if (FLOWERS[k] * w > fw) { fw = FLOWERS[k] * w; fbest = k; }
       }
+      dens *= g.HERB[v]; fdens *= g.HERB[v] * lerp(1.7, 1, g.COV[v]); // meadows bloom before trees close in
       dens = lerp(dens, 0.9, z.alp) * (1 - z.scree - z.snow);
       fdens = lerp(fdens, 0.45, z.alp) * (1 - z.scree - z.snow);
       // Patchy meadows.
