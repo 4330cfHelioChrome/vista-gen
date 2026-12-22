@@ -1,6 +1,6 @@
 import * as THREE from 'three';
 import { mergeGeometries } from 'three/addons/utils/BufferGeometryUtils.js';
-import { SPECIES, Sp } from '../world/species.ts';
+import { SPECIES, STAGE_HEIGHT, Sp, VARIANTS, YOUNG_VARIANTS, stageOf } from '../world/species.ts';
 import { mulberry32 } from '../world/noise.ts';
 
 /**
@@ -62,6 +62,10 @@ class Plant {
 
   readonly rnd: Rnd;
   readonly lod: number;
+  /** Share of the full height at this growth stage (1 = mature). */
+  age = 1;
+  /** Set by the tree builders that model young forms themselves. */
+  aged = false;
   constructor(rnd: Rnd, lod: number) { this.rnd = rnd; this.lod = lod; }
 
   r(a: number, b: number): number { return a + (b - a) * this.rnd(); }
@@ -207,6 +211,14 @@ interface ConiferOpts {
 
 /** Spruce / fir / redwood / larch / bald cypress: whorls of needle pads around a straight stem. */
 function conifer(P: Plant, o: ConiferOpts): void {
+  if (P.age < 1) {
+    // Young form: one whorl per year of growth so far, branches still alive down to the
+    // ground (self-pruning comes with age), slim stem.
+    const a = P.age;
+    P.aged = true;
+    o = { ...o, H: o.H * a, trunkR: o.trunkR * Math.pow(a, 1.2), crownBase: o.crownBase * a * a + 0.03, crownR: o.crownR * Math.pow(a, 0.75),
+      whorlGap: o.whorlGap * Math.pow(a, 0.6), irregular: 0 };
+  }
   const { rnd } = P;
   const H = o.H;
   P.crown = { c: new THREE.Vector3(0, H * (o.crownBase + 1) / 2, 0), r: o.crownR, y0: H * o.crownBase, y1: H };
@@ -236,7 +248,7 @@ function conifer(P: Plant, o: ConiferOpts): void {
     const L = o.crownR * o.envelope(t) * (0.8 + rnd() * 0.4);
     const a = new THREE.Vector3(tilt.x * y, y, tilt.z * y);
     if (!o.irregular || rnd() > o.irregular) {
-      P.skirt(y, Math.max(0.5, L), gap * 2.1, o.leaf, o.droop, o.snow ?? 0, P.lod ? 6 : 9);
+      P.skirt(y, Math.max(0.5 * P.age, L), gap * 2.1, o.leaf, o.droop, o.snow ?? 0, P.lod ? 6 : 9);
     }
     const n = P.lod ? 1 : o.perWhorl;
     for (let k = 0; k < n; k++) {
@@ -247,7 +259,7 @@ function conifer(P: Plant, o: ConiferOpts): void {
       P.pad(a.clone().addScaledVector(d, len * 0.15), d, len * 0.9, Math.max(0.35, len * o.padW), o.leaf, 0.35, 5, 1, o.snow ?? 0);
     }
   }
-  P.pad(top.clone().addScaledVector(UP, -0.6), UP, 1.8, o.crownR * 0.18 + 0.15, o.leaf, 1, 5, 1, o.snow ?? 0);
+  P.pad(top.clone().addScaledVector(UP, -0.6 * P.age), UP, 1.8 * P.age, (o.crownR * 0.18 + 0.15) * (P.age < 1 ? 0.7 : 1), o.leaf, 1, 5, 1, o.snow ?? 0);
 }
 
 interface BroadOpts {
@@ -261,6 +273,15 @@ interface BroadOpts {
 
 /** Deciduous / tropical broadleaf trees: recursive branching with leaf clumps at the tips. */
 function broadleaf(P: Plant, o: BroadOpts): void {
+  if (P.age < 1) {
+    // Young form: a single leader with few, steep side branches; it forks, spreads and
+    // loses its lower branches only later.
+    const a = P.age;
+    P.aged = true;
+    o = { ...o, H: o.H * a, trunkR: o.trunkR * Math.pow(a, 1.2), crownBase: THREE.MathUtils.lerp(0.12, o.crownBase, a), crownR: o.crownR * Math.pow(a, 0.9),
+      excurrent: true, primaries: Math.max(4, Math.round(o.primaries * (0.4 + 0.6 * a))), angle: o.angle * (0.6 + 0.4 * a), twigs: a < 0.3 ? 0 : 1,
+      clump: Math.max(o.clump, 0.55), flatTop: 0, hanging: o.hanging ? o.hanging * a : undefined };
+  }
   const { rnd } = P;
   const H = o.H, cb = H * o.crownBase;
   P.crown = { c: new THREE.Vector3(0, (cb + H) / 2, 0), r: o.crownR, y0: cb, y1: H };
@@ -300,7 +321,7 @@ function broadleaf(P: Plant, o: BroadOpts): void {
       const a = new THREE.Vector3(lean.x * y, y, lean.z * y);
       const env = Math.sin(Math.PI * Math.min(1, 0.15 + t * 0.95)) ** 0.7;
       const d = spread(UP, o.angle + (rnd() - 0.5) * 0.3, k * 2.39996 + rnd() * 0.4);
-      branchOut(a, d, o.crownR * env * (0.85 + rnd() * 0.35) + 0.3, o.trunkR * 0.35 * (1 - t * 0.6), 0);
+      branchOut(a, d, o.crownR * env * (0.85 + rnd() * 0.35) + 0.3 * P.age, o.trunkR * 0.35 * (1 - t * 0.6), 0);
     }
     tips.push({ p: lead[lead.length - 1], d: UP.clone(), len: o.crownR * 0.6 });
   } else {
@@ -327,7 +348,7 @@ function broadleaf(P: Plant, o: BroadOpts): void {
     let c = t.p.clone();
     if (o.flatTop) c.y = THREE.MathUtils.lerp(c.y, H * 0.95, o.flatTop);
     // Few, large clumps read as a full crown; many small ones look like lollipops.
-    const rr = Math.max(0.7, t.len * o.clump) * (P.lod ? 1.9 : 1.45) * (0.8 + rnd() * 0.4);
+    const rr = Math.max(0.7 * P.age, t.len * o.clump) * (P.lod ? 1.9 : 1.45) * (0.8 + rnd() * 0.4);
     P.blob(c, rr, o.leaf, fl);
     if (o.hanging && !P.lod) {
       // Weeping curtains.
@@ -374,8 +395,8 @@ const whiteBark = (seed: number) => (p: THREE.Vector3) => {
  * LOD 2, for trees far away (hundreds of meters): a trunk and a crown solid shaped like
  * the species (cone, dome, umbrella, column), sized from the lighter model. ~30 triangles.
  */
-function farPlant(species: number, variant: number): THREE.BufferGeometry {
-  const src = buildPlant(species, variant, 1);
+function farPlant(species: number, model: number): THREE.BufferGeometry {
+  const src = buildPlant(species, model, 1);
   const pos = src.getAttribute('position'), lf = src.getAttribute('aLeaf'), col = src.getAttribute('color');
   const box = new THREE.Box3(), p = new THREE.Vector3(), leaf = new THREE.Color(0, 0, 0), bark = new THREE.Color(0, 0, 0);
   let nl = 0, nb = 0;
@@ -386,11 +407,12 @@ function farPlant(species: number, variant: number): THREE.BufferGeometry {
   }
   src.dispose();
   leaf.multiplyScalar(1 / Math.max(nl, 1)); bark.multiplyScalar(1 / Math.max(nb, 1));
-  const P = new Plant(mulberry32(species * 31 + variant), 2);
+  const P = new Plant(mulberry32(species * 31 + model), 2);
   const size = box.getSize(new THREE.Vector3()), c = box.getCenter(new THREE.Vector3());
   const R = Math.max(size.x, size.z) * 0.5, y0 = box.min.y, y1 = box.max.y;
   P.crown = { c, r: R, y0, y1 };
-  if (y0 > 0.3) P.add(new THREE.CylinderGeometry(R * 0.05 + 0.08, R * 0.07 + 0.12, y0 + 0.5, 4, 1, true).translate(0, (y0 + 0.5) / 2, 0), () => bark, 0);
+  const w = STAGE_HEIGHT[stageOf(model)];
+  if (y0 > 0.3) P.add(new THREE.CylinderGeometry(R * 0.05 + 0.08 * w, R * 0.07 + 0.12 * w, y0 + 0.5, 4, 1, true).translate(0, (y0 + 0.5) / 2, 0), () => bark, 0);
   const shape = SPECIES[species].impostor;
   let g: THREE.BufferGeometry;
   if (shape === 0 || shape === 1 || shape === 6) g = new THREE.ConeGeometry(R, y1 - y0, 7, 1, false).translate(c.x, c.y, c.z);
@@ -403,10 +425,14 @@ function farPlant(species: number, variant: number): THREE.BufferGeometry {
   return P.build();
 }
 
-export function buildPlant(species: number, variant: number, lod: number): THREE.BufferGeometry {
-  if (lod >= 2) return SPECIES[species].impostor >= 0 ? farPlant(species, variant) : buildPlant(species, variant, 1);
+/** Grow one model. `model` selects the life stage and the variant within it (see MODELS in species.ts). */
+export function buildPlant(species: number, model: number, lod: number): THREE.BufferGeometry {
+  const stage = stageOf(model);
+  const variant = stage === 0 ? model : stage === 1 ? model - VARIANTS : model - VARIANTS - YOUNG_VARIANTS;
+  if (lod >= 2) return SPECIES[species].impostor >= 0 ? farPlant(species, model) : buildPlant(species, model, 1);
   const rnd = mulberry32((species * 7919 + variant * 104729 + 17) >>> 0);
   const P = new Plant(rnd, lod);
+  P.age = STAGE_HEIGHT[stage];
   const s = SPECIES[species];
   const r = (a: number, b: number) => P.r(a, b);
   let bark: number | ((p: THREE.Vector3) => THREE.Color) = 0x4a3a2c;
@@ -721,5 +747,7 @@ export function buildPlant(species: number, variant: number, lod: number): THREE
   }
   const g = P.build();
   repaintWood(g, bark);
+  // Plants without a young form of their own are simply smaller.
+  if (P.age < 1 && !P.aged) g.scale(P.age, P.age, P.age);
   return g;
 }
