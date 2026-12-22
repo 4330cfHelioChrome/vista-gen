@@ -86,3 +86,19 @@ export const SPECIES: Species[] = [
 export const SPECIES_COUNT = SPECIES.length;
 /** Procedural variants per species (models are grown with different seeds). */
 export const VARIANTS = 6;
+/**
+ * Models per species: a tree is a different shape at every age (saplings are leafy to the
+ * ground, old trees have shed their lower branches), so besides the mature variants there
+ * are models of young trees and saplings.
+ */
+export const YOUNG_VARIANTS = 3, SAPLING_VARIANTS = 2;
+export const MODELS = VARIANTS + YOUNG_VARIANTS + SAPLING_VARIANTS;
+/** Share of the full height at which each stage's model is drawn: mature, young, sapling. */
+export const STAGE_HEIGHT = [1, 0.45, 0.18];
+export const stageOf = (model: number) => (model < VARIANTS ? 0 : model < VARIANTS + YOUNG_VARIANTS ? 1 : 2);
+/** Model index for a tree at a share of its full height; `r` (0..1) picks the variant. */
+export function modelFor(share: number, r: number): number {
+  if (share > 0.65) return Math.floor(r * VARIANTS);
+  if (share > 0.28) return VARIANTS + Math.floor(r * YOUNG_VARIANTS);
+  return VARIANTS + YOUNG_VARIANTS + Math.floor(r * SAPLING_VARIANTS);
+}
