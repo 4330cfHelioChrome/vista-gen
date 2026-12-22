@@ -29,6 +29,17 @@
             <input id="time" type="range" min="0" max="24" step="0.01" />
           </label>
           <label class="check"><input id="cycle" type="checkbox" /> Day/night cycle</label>
+          <div class="row">Vegetation year <span id="year-label"></span>
+            <input id="year" type="range" min="0" max="3000" step="1" aria-label="Vegetation year" />
+            <span class="inline">
+              <button id="grow" title="Let time run: plants grow, die and spread (G)">▶ Grow</button>
+              <select id="grow-speed" aria-label="Growth speed">
+                <option value="2">2 years / s</option>
+                <option value="8" selected>8 years / s</option>
+                <option value="25">25 years / s</option>
+              </select>
+            </span>
+          </div>
           <label class="row">View distance
             <select id="view-dist">
               <option value="16000">16 km</option>
@@ -54,12 +65,13 @@
             <button id="teleport">Teleport</button>
           </div>
           <p class="help">Click the view to look around (Esc releases).<br />
-            <b>WASD</b> move · <b>Space/E</b> up · <b>Q</b> down · <b>Shift</b> fast · <b>Wheel</b> speed · <b>H</b> hide UI</p>
+            <b>WASD</b> move · <b>Space/E</b> up · <b>Q</b> down · <b>Shift</b> fast · <b>Wheel</b> speed · <b>G</b> grow · <b>H</b> hide UI</p>
         </div>
       </section>
 
       <section id="info">
         <div id="biome">—</div>
+        <div id="succession"></div>
         <div id="stats"></div>
       </section>
       <div id="toast"></div>
