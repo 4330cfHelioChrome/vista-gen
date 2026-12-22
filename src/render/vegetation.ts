@@ -1,16 +1,30 @@
 import * as THREE from 'three';
 import { atmo, patchMaterial } from './atmosphere.ts';
-import { buildPlant } from './treeGen.ts';
-import { SPECIES, MODELS, VARIANTS, YOUNG_VARIANTS } from '../world/species.ts';
-import { FLORA_STRIDE } from '../world/tileBuilder.ts';
+import { SPECIES, MODELS, VARIANTS, YOUNG_VARIANTS, stageOf } from '../world/species.ts';
+import { RUN, type Flora } from '../world/tileBuilder.ts';
 
-/** Procedural models, built on first use and shared by every Vegetation set. */
-const models = new Map<number, THREE.BufferGeometry>();
-function model(species: number, variant: number, lod: number): THREE.BufferGeometry {
+/** Procedural models, grown in a worker on first use and shared by every Vegetation set. */
+const models = new Map<number, THREE.BufferGeometry | null>();
+let grower: Worker | null = null;
+/** Counts finished models, so rings know when plants they had to leave out can be drawn. */
+let modelsReady = 0;
+/** The model, or null while it is still being grown. */
+function model(species: number, variant: number, lod: number): THREE.BufferGeometry | null {
   const key = (species * MODELS + variant) * 3 + lod;
-  let g = models.get(key);
-  if (!g) { g = buildPlant(species, variant, lod); models.set(key, g); }
-  return g;
+  const g = models.get(key);
+  if (g !== undefined) return g;
+  models.set(key, null);
+  if (!grower) {
+    grower = new Worker(new URL('./model.worker.ts', import.meta.url), { type: 'module' });
+    grower.onmessage = (e: MessageEvent<{ key: number; attributes: { name: string; array: Float32Array; size: number }[] }>) => {
+      const geo = new THREE.BufferGeometry();
+      for (const a of e.data.attributes) geo.setAttribute(a.name, new THREE.BufferAttribute(a.array, a.size));
+      models.set(e.data.key, geo);
+      modelsReady++;
+    };
+  }
+  grower.postMessage({ key, species, model: variant, lod });
+  return null;
 }
 
 /**
@@ -56,7 +70,7 @@ export class Vegetation {
   readonly material: THREE.MeshStandardMaterial;
   private meshes = new Map<number, THREE.InstancedMesh>();
   private castShadow: boolean;
-  private lod: number;
+  private ring: number;
   /** Species this set draws (e.g. the far ring skips small low plants). */
   private accept: (species: number) => boolean;
   /** Variants drawn (the far ring folds them onto fewer meshes: fewer draw calls). */
@@ -65,12 +79,13 @@ export class Vegetation {
   /**
    * @param castShadow Only plants near the camera cast shadows; drawing every tree
    * into every shadow cascade would cost more than the main view itself.
-   * @param lod 0 = full model, 1 = lighter model (mid ring), 2 = trunk + crown solid (far ring).
+   * @param ring 0 = near (full models), 1 = mid (lighter models), 2 = far (trunk + crown solids). Young
+   * trees are small, so they use the next simpler model. Farther rings leave out small plants.
    * @param material Share one compiled material between the sets.
    */
-  constructor(castShadow: boolean, lod: number, material?: THREE.MeshStandardMaterial, accept?: (species: number) => boolean, variants = VARIANTS) {
+  constructor(castShadow: boolean, ring: number, material?: THREE.MeshStandardMaterial, accept?: (species: number) => boolean, variants = VARIANTS) {
     this.castShadow = castShadow;
-    this.lod = lod;
+    this.ring = ring;
     this.variants = variants;
     this.accept = accept ?? (() => true);
     this.material = material ?? Vegetation.createMaterial();
@@ -109,20 +124,28 @@ export class Vegetation {
     });
   }
 
-  private mesh(key: number, need: number): THREE.InstancedMesh {
+  /** Models finished when this ring was last filled; -1 if it was complete. */
+  private waiting = -1;
+  /** True when models that were missing in the last rebuild have arrived. */
+  get outdated(): boolean { return this.waiting >= 0 && modelsReady > this.waiting; }
+
+  private mesh(key: number, need: number): THREE.InstancedMesh | null {
     let m = this.meshes.get(key);
     if (m && m.instanceMatrix.count >= need) return m;
+    const sp = Math.floor(key / MODELS), v = key % MODELS, young = stageOf(v) > 0;
+    const src = model(sp, v, Math.min(2, this.ring + (young ? 1 : 0)));
+    if (!src) return null;
     if (m) { this.group.remove(m); m.dispose(); m.geometry.dispose(); }
     const cap = THREE.MathUtils.ceilPowerOfTwo(Math.max(need, 16));
-    const sp = Math.floor(key / MODELS), v = key % MODELS;
     // The model's buffers are shared; only the per-plant life data belongs to this mesh.
-    const src = model(sp, v, this.lod), geo = new THREE.BufferGeometry();
+    const geo = new THREE.BufferGeometry();
     for (const [name, a] of Object.entries(src.attributes)) geo.setAttribute(name, a);
     if (src.index) geo.setIndex(src.index);
     geo.setAttribute('aLife', new THREE.InstancedBufferAttribute(new Float32Array(cap * 4), 4));
     m = new THREE.InstancedMesh(geo, this.material, cap);
-    m.castShadow = this.castShadow;
-    if (this.castShadow) m.customDepthMaterial = depthMaterial();
+    // Saplings and low plants barely shade the ground, but would be drawn into every cascade.
+    m.castShadow = this.castShadow && stageOf(v) < 2 && SPECIES[sp].height >= 2;
+    if (m.castShadow) m.customDepthMaterial = depthMaterial();
     m.receiveShadow = true;
     m.frustumCulled = false; // instances span many tiles
     m.instanceColor = new THREE.InstancedBufferAttribute(new Float32Array(cap * 3), 3);
@@ -131,44 +154,37 @@ export class Vegetation {
     return m;
   }
 
-  /** Fill the instances from the tiles' packed plant lists (matrices come ready from the worker). */
-  rebuild(lists: Float32Array[]): void {
-    const S = FLORA_STRIDE, V = this.variants;
+  /** Fill the instances from the tiles' plant lists: one block copy per run of equal models. */
+  rebuild(tiles: Flora[]): void {
+    const V = this.variants, Y = VARIANTS + YOUNG_VARIANTS, C = 2 + this.ring;
     const counts = new Map<number, number>();
-    const Y = VARIANTS + YOUNG_VARIANTS;
     // Fold variants onto fewer meshes, but never a sapling onto a mature tree.
     const fold = (key: number) => {
       const sp = Math.floor(key / MODELS), v = key - sp * MODELS;
       return sp * MODELS + (v < VARIANTS ? v % V : V === VARIANTS ? v : v < Y ? VARIANTS : Y);
     };
-    for (const l of lists) {
-      for (let i = 0; i < l.length; i += S) {
-        if (!this.accept(Math.floor(l[i] / MODELS))) continue;
-        const k = fold(l[i]);
-        counts.set(k, (counts.get(k) ?? 0) + 1);
+    for (const { runs } of tiles) {
+      for (let i = 0; i < runs.length; i += RUN) {
+        if (!runs[i + C] || !this.accept(Math.floor(runs[i] / MODELS))) continue;
+        const k = fold(runs[i]);
+        counts.set(k, (counts.get(k) ?? 0) + runs[i + C]);
       }
     }
-    for (const [k, n] of counts) this.mesh(k, n);
+    const ready = modelsReady;
+    this.waiting = -1;
+    for (const [k, n] of counts) if (!this.mesh(k, n)) this.waiting = ready;
     const fill = new Map<number, number>();
-    for (const l of lists) {
-      // Lists are sorted by key: resolve the target mesh once per run of equal keys.
-      let last = -1, ok = false, k = 0, mesh: THREE.InstancedMesh | undefined, n = 0;
-      for (let i = 0; i < l.length; i += S) {
-        if (l[i] !== last) {
-          if (mesh) fill.set(k, n);
-          last = l[i];
-          ok = this.accept(Math.floor(last / MODELS));
-          k = fold(last);
-          mesh = ok ? this.meshes.get(k) : undefined;
-          n = fill.get(k) ?? 0;
-        }
-        if (!mesh) continue;
-        mesh.instanceMatrix.array.set(l.subarray(i + 1, i + 17), n * 16);
-        mesh.instanceColor!.array.set(l.subarray(i + 17, i + 20), n * 3);
-        lifeOf(mesh).array.set(l.subarray(i + 20, i + 24), n * 4);
-        n++;
+    for (const { runs, matrix, tint, life } of tiles) {
+      for (let i = 0; i < runs.length; i += RUN) {
+        const a = runs[i + 1], n = runs[i + C];
+        if (!n || !this.accept(Math.floor(runs[i] / MODELS))) continue;
+        const k = fold(runs[i]), mesh = this.meshes.get(k), at = fill.get(k) ?? 0;
+        if (!mesh) continue; // model still growing in the worker
+        mesh.instanceMatrix.array.set(matrix.subarray(a * 16, (a + n) * 16), at * 16);
+        mesh.instanceColor!.array.set(tint.subarray(a * 3, (a + n) * 3), at * 3);
+        lifeOf(mesh).array.set(life.subarray(a * 4, (a + n) * 4), at * 4);
+        fill.set(k, at + n);
       }
-      if (mesh) fill.set(k, n);
     }
     for (const [k, m] of this.meshes) {
       m.count = fill.get(k) ?? 0;
