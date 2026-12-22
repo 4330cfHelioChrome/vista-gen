@@ -263,8 +263,11 @@ export const BIOME_SIGMA = 0.1;
 const VARIANT_WEIGHT = 0.55;
 const BV = BIOMES.map((b) => b.v ?? 0.5);
 
-/** Fill `out` with normalized blend weights for a climate point. Returns index of the dominant biome. */
-export function biomeWeights(t: number, m: number, v: number, out: Float32Array): number {
+/**
+ * Fill `out` with normalized blend weights for a climate point. Returns index of the dominant biome.
+ * `soft` gives the wider transition zones used for plants and colors; terrain shape uses the sharper one.
+ */
+export function biomeWeights(t: number, m: number, v: number, out: Float32Array, soft = false): number {
   let sum = 0, best = 0, bestW = -1;
   const inv = 1 / (2 * BIOME_SIGMA * BIOME_SIGMA);
   for (let i = 0; i < BIOMES.length; i++) {
@@ -277,7 +280,7 @@ export function biomeWeights(t: number, m: number, v: number, out: Float32Array)
   }
   // Sharpen so biomes keep a recognizable core, then normalize.
   let sum2 = 0;
-  for (let i = 0; i < BIOMES.length; i++) { const w = out[i] / sum; out[i] = w * w * w; sum2 += out[i]; }
+  for (let i = 0; i < BIOMES.length; i++) { const w = out[i] / sum; out[i] = soft ? w * w : w * w * w; sum2 += out[i]; }
   for (let i = 0; i < BIOMES.length; i++) out[i] /= sum2;
   return best;
 }
