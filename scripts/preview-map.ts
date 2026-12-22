@@ -1,18 +1,23 @@
 /**
  * Dev tool: renders a top-down shaded biome map of a seed to a PNG so terrain
  * parameters can be tuned without a browser.
- *   node scripts/preview-map.ts [seed] [sizeKm] [out.png]
+ *   node scripts/preview-map.ts [seed] [sizeKm] [out.png] [year] [centerX] [centerZ]
  */
 import { deflateSync } from 'node:zlib';
 import { writeFileSync } from 'node:fs';
 import { World, makeSample } from '../src/world/generator.ts';
-import { BIOMES, BIOME_GROUND } from '../src/world/biomes.ts';
+import { BIOMES, BIOME_FOLIAGE, BIOME_GROUND, biomeWeights } from '../src/world/biomes.ts';
+import { Ecology, START_YEAR, makeSite, makeState } from '../src/world/ecology.ts';
+import { hashSeed } from '../src/world/noise.ts';
 
 const seed = process.argv[2] ?? 'vista';
 const km = Number(process.argv[3] ?? 80);
 const outFile = process.argv[4] ?? 'map.png';
+const year = Number(process.argv[5] ?? START_YEAR);
+const [ox, oz] = [Number(process.argv[6] ?? 0), Number(process.argv[7] ?? 0)];
+const eco = new Ecology(hashSeed(seed)), site = makeSite(), st = makeState();
 const N = 640;
-const world = new World(seed);
+const world = new World(hashSeed(seed));
 const s = makeSample();
 const px = new Uint8Array(N * N * 3);
 const H = new Float32Array(N * N);
@@ -20,14 +25,20 @@ const step = (km * 1000) / N;
 const counts = new Array(BIOMES.length).fill(0);
 let minH = 1e9, maxH = -1e9, water = 0;
 for (let j = 0; j < N; j++) for (let i = 0; i < N; i++) {
-  const x = (i - N / 2) * step, z = (j - N / 2) * step;
+  const x = ox + (i - N / 2) * step, z = oz + (j - N / 2) * step;
   world.sample(x, z, s);
+  // Vegetation of the requested year decides the biome.
+  eco.state(eco.site(x, z, s.t, s.m, s.v, s.valley, year, site), year, st);
+  s.biome = biomeWeights(st.t, st.m, site.v, s.w, true);
+  let canopy = 0;
+  for (let k = 0; k < BIOMES.length; k++) canopy += BIOMES[k].canopy * s.w[k];
+  canopy *= st.cover;
   H[j * N + i] = s.h;
   minH = Math.min(minH, s.h); maxH = Math.max(maxH, s.h);
   let r = 0, g = 0, b = 0;
   for (let k = 0; k < BIOMES.length; k++) {
-    const c = BIOME_GROUND[k];
-    r += c[0] * s.w[k]; g += c[1] * s.w[k]; b += c[2] * s.w[k];
+    const c = BIOME_GROUND[k], f = BIOME_FOLIAGE[k];
+    r += (c[0] + (f[0] * 0.55 - c[0]) * canopy) * s.w[k]; g += (c[1] + (f[1] * 0.55 - c[1]) * canopy) * s.w[k]; b += (c[2] + (f[2] * 0.55 - c[2]) * canopy) * s.w[k];
   }
   if (s.water > s.h) { r = 0.05; g = 0.25; b = 0.45; } else if (s.volcano > 0.3) { r = g = b = 0.12; }
   if (s.h < 0) { water++; const d = Math.min(1, -s.h / 200); r = 0.02; g = 0.12 - d * 0.08; b = 0.35 - d * 0.2; }
