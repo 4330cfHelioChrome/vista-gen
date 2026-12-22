@@ -58,6 +58,28 @@ function makeCSM(quality: string): void {
   for (const l of csm.lights) l.shadow.normalBias = 0.6;
   for (const m of csmMaterials) { setupCSM(m); m.needsUpdate = true; }
 }
+/**
+ * Shadow maps are redrawn only when needed: the nearest cascade every frame, farther ones
+ * in turn every 2nd / 4th frame, or at once when the camera has turned or moved noticeably.
+ */
+const shadowViews: { dir: THREE.Vector3; pos: THREE.Vector3 }[] = [];
+let shadowFrame = 0;
+const viewDir = new THREE.Vector3();
+function scheduleShadows(): void {
+  if (!csm) return;
+  shadowFrame++;
+  camera.getWorldDirection(viewDir);
+  csm.lights.forEach((l, i) => {
+    const last = (shadowViews[i] ??= { dir: new THREE.Vector3(), pos: new THREE.Vector3(Infinity, 0, 0) });
+    const every = i === 0 ? 1 : i === 1 ? 2 : 4;
+    const reach = csm!.maxFar * csm!.breaks[i];
+    l.shadow.autoUpdate = false;
+    if (shadowFrame % every === (i === 3 ? 2 : 0) % every || last.dir.dot(viewDir) < 0.9995 || last.pos.distanceTo(camera.position) > reach * 0.02) {
+      l.shadow.needsUpdate = true;
+      last.dir.copy(viewDir); last.pos.copy(camera.position);
+    }
+  });
+}
 /** Registers a material with CSM. Our own shader patch chains onto CSM's onBeforeCompile. */
 function setupCSM(m: THREE.Material): void {
   if (!csmMaterials.includes(m)) csmMaterials.push(m);
@@ -194,8 +216,8 @@ $<HTMLSelectElement>('view-dist').onchange = (e) => {
 function applyQuality(q: string): void {
   terrain.splitK = q === 'high' ? 2.2 : q === 'low' ? 1.2 : 1.6;
   terrain.shadowMaxSize = q === 'high' ? 1024 : q === 'low' ? 256 : 512;
-  terrain.detailRange = q === 'high' ? 260 : q === 'low' ? 110 : 180;
-  terrain.midRange = q === 'high' ? 600 : q === 'low' ? 280 : 420;
+  terrain.detailRange = q === 'high' ? 260 : q === 'low' ? 100 : 140;
+  terrain.midRange = q === 'high' ? 600 : q === 'low' ? 260 : 360;
   renderer.setPixelRatio(Math.min(window.devicePixelRatio, q === 'high' ? 2 : q === 'low' ? 1 : 1.5));
   resize();
   makeCSM(q);
@@ -323,12 +345,13 @@ function frame(): void {
     if (year >= MAX_YEAR) setGrowing(false);
   }
   const above = p.y - Math.max(sample.h, 0);
-  terrain.update(p, above, controls.velocity, dt);
+  terrain.update(camera, above, controls.velocity, dt);
   atmo.uSplitK.value = terrain.splitK;
   atmo.uFloraDist.value = terrain.floraDistance;
   water.update(camera, groundAt, worldVersion);
   sky.update(dt, camera, scene, csm);
   csm?.update();
+  scheduleShadows();
 
   composer.render();
 
