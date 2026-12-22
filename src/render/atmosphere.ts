@@ -5,6 +5,8 @@ import * as THREE from 'three';
  */
 export const atmo = {
   uTime: { value: 0 },
+  /** Vegetation year (see world/ecology.ts): plants are scaled by their age in the vertex shader. */
+  uYear: { value: 600 },
   /** Normalized direction *towards* the sun. */
   uSunDir: { value: new THREE.Vector3(0, 1, 0) },
   /** Fog density at sea level (1/m) and how fast it thins with altitude (1/m). */
@@ -117,7 +119,7 @@ export function patchMaterial<T extends THREE.Material>(mat: T, o: PatchOptions)
     shader.vertexShader = shader.vertexShader
       .replace(
         '#include <common>',
-        `#include <common>\nvarying vec3 vWorldPos;\nuniform float uTime; uniform float uCurvature; uniform float uSplitK; uniform float uGrassDist;\n${o.vertexHeader ?? ''}`,
+        `#include <common>\nvarying vec3 vWorldPos;\nuniform float uTime; uniform float uYear; uniform float uCurvature; uniform float uSplitK; uniform float uGrassDist;\n${o.vertexHeader ?? ''}`,
       )
       .replace('#include <begin_vertex>', `#include <begin_vertex>\n${o.vertexBegin ?? ''}`)
       // Own projection: world position, then the planet's curvature drops distant
