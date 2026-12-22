@@ -1,4 +1,5 @@
 import { World, makeSample } from './generator.ts';
+import { EarthWorld, type EarthConfig, type TerrainSource } from './earth.ts';
 import { BIOMES, biomeWeights, BIOME_GROUND, BIOME_ROCK, BIOME_FOLIAGE, BIOME_PATCH, hexToLinear } from './biomes.ts';
 import { SPECIES, SPECIES_COUNT, Sp, MODELS, STAGE_HEIGHT, modelFor, stageOf } from './species.ts';
 import { Ecology, MAX_YEAR, START_YEAR, eraAt, heightShare, lifeSpan, lookup, refugeDistance, seedEverywhere, makeSite, makeState, makeTrack, seedSupply, succession, survivesFire, trackEnd, type Era } from './ecology.ts';
@@ -45,6 +46,8 @@ const BASE_LAYERS = 12;
 
 export interface TileRequest {
   seed: number;
+  /** Real place to load instead of generating a world. */
+  earth?: EarthConfig | null;
   /** Tile origin (min corner) and edge length in meters. */
   x: number;
   z: number;
@@ -59,6 +62,8 @@ export interface TileRequest {
 
 export interface TileData {
   year: number;
+  /** Real terrain: some data could not be loaded, a coarser stand-in was used. */
+  missing?: boolean;
   /** Terrain samples that never change with time (BASE_LAYERS vertex layers, then the height grid). */
   base: Float32Array;
   positions: Float32Array; // local to tile origin
@@ -118,16 +123,37 @@ const IS_LOW = SPECIES.map((s) => (s.kind === 'low' ? 1 : 0));
 const TREE_SPECIES = SPECIES.map((_, i) => i).filter((i) => SPECIES[i].impostor >= 0);
 const LEAF = SPECIES.map((s) => hexToLinear(s.leaf));
 
-interface Fields { world: World; stand: Noise; clump: Noise; eco: Ecology }
-const worlds = new Map<number, Fields>();
-function getFields(seed: number): Fields {
-  let w = worlds.get(seed);
+/**
+ * Ground of real places in summer: the snowy biomes lose their white ground there, and
+ * snow lies only where it lasts (see zones).
+ */
+const THAWED = lin(0x6f7550);
+const REAL_GROUND = BIOMES.map((b, i) => (b.t < 0.2 && BIOME_GROUND[i][0] > 0.3 ? THAWED : BIOME_GROUND[i]));
+
+interface Fields { world: TerrainSource; stand: Noise; clump: Noise; eco: Ecology }
+const worlds = new Map<string, Fields>();
+function getFields({ seed, earth }: TileRequest): Fields {
+  const key = earth ? `${earth.lat},${earth.lon},${earth.exag}` : String(seed);
+  let w = worlds.get(key);
   if (!w) {
-    w = { world: new World(seed), stand: new Noise(seed ^ 0x2f17), clump: new Noise(seed ^ 0x6b43), eco: new Ecology(seed) };
-    worlds.clear(); worlds.set(seed, w);
+    w = { world: earth ? new EarthWorld(seed, earth) : new World(seed), stand: new Noise(seed ^ 0x2f17), clump: new Noise(seed ^ 0x6b43), eco: new Ecology(seed) };
+    if (worlds.size > 1) worlds.delete(worlds.keys().next().value!);
+    worlds.set(key, w);
   }
   return w;
 }
+
+/** Load what `buildTile` needs (real terrain only). False if some data could not be loaded. */
+export async function prepareTile(req: TileRequest): Promise<boolean> {
+  const { world } = getFields(req);
+  return req.base || !(world instanceof EarthWorld) ? true : world.prepare(req.x, req.z, req.size, req.size / TILE_RES);
+}
+
+/**
+ * Temperature that sets the altitude zones. Generated climates are for sea level and cool
+ * with height here; real ones already are the temperature on site (0.17 = tree line).
+ */
+const zoneTemp = (t: number, h: number, real: boolean) => (real ? t * 1.5 - 0.08 : t - Math.max(h, 0) / 6500);
 
 /**
  * Altitude zones from temperature cooled by altitude (~0.15 per 1000 m), only above
@@ -135,8 +161,8 @@ function getFields(seed: number): Fields {
  * forest -> subalpine -> alpine meadow -> scree -> snow.
  */
 export interface Zones { sub: number; alp: number; scree: number; snow: number }
-export function zones(t: number, h: number, out: Zones): Zones {
-  const ta = t - Math.max(h, 0) / 6500;
+export function zones(t: number, h: number, out: Zones, real = false): Zones {
+  const ta = zoneTemp(t, h, real);
   const hi = smoothstep(150, 550, h);
   out.snow = smoothstep(0.02, -0.06, ta);
   out.scree = smoothstep(0.06, 0.01, ta) * (1 - out.snow) * hi;
@@ -166,6 +192,8 @@ interface Grid {
   VOL0: Float32Array; LAKE: Float32Array;
   /** Site variant noise. */
   SV: Float32Array;
+  /** Real place (see zoneTemp). */
+  real: boolean;
 }
 
 /** Plants colonize old lava from below: the bare zone starts lower at first and retreats upward. */
@@ -176,7 +204,7 @@ function bareLava(vol: number, year: number): number {
 }
 
 export function buildTile(req: TileRequest): TileData {
-  const F = getFields(req.seed);
+  const F = getFields(req), real = !!req.earth;
   const world = F.world;
   const R = TILE_RES, G = R + 3; // grid with a 1-vertex border for normals
   const step = req.size / R;
@@ -306,7 +334,7 @@ export function buildTile(req: TileRequest): TileData {
       for (let k = 0; k < nb; k++) {
         const w = W[v * nb + k];
         if (w < 1e-4) continue;
-        const g = BIOME_GROUND[k], r = BIOME_ROCK[k], f = BIOME_FOLIAGE[k], pc = BIOME_PATCH[k];
+        const g = (real ? REAL_GROUND : BIOME_GROUND)[k], r = BIOME_ROCK[k], f = BIOME_FOLIAGE[k], pc = BIOME_PATCH[k];
         gr += g[0] * w; gg += g[1] * w; gb += g[2] * w;
         rr += r[0] * w; rg += r[1] * w; rb += r[2] * w;
         fr += f[0] * w; fg += f[1] * w; fb += f[2] * w;
@@ -329,7 +357,7 @@ export function buildTile(req: TileRequest): TileData {
         if (rockToo) { rr += (rockToo[0] - rr) * a; rg += (rockToo[1] - rg) * a; rb += (rockToo[2] - rb) * a; }
       };
       const t = T[v];
-      zones(t, h, z);
+      zones(t, h, z, real);
       // Altitude zones.
       mix3(ALPINE_GRASS, z.alp * 0.85);
       mix3(SCREE, z.scree, SCREE_ROCK);
@@ -360,7 +388,7 @@ export function buildTile(req: TileRequest): TileData {
       ground[v * 3] = gr; ground[v * 3 + 1] = gg; ground[v * 3 + 2] = gb;
       rock[v * 3] = rr; rock[v * 3 + 1] = rg; rock[v * 3 + 2] = rb;
       params[v * 4] = clamp(canopy, 0, 1) * smoothstep(0.82, 0.92, ny);
-      params[v * 4 + 1] = Math.max(z.snow, smoothstep(0.11, 0.0, t - Math.max(h, 0) / 6500) * (1 - VOL[v] * 0.7)) * smoothstep(wl - 0.3, wl + 0.6, h);
+      params[v * 4 + 1] = Math.max(z.snow, smoothstep(0.11, 0.0, zoneTemp(t, h, real)) * (1 - VOL[v] * 0.7)) * smoothstep(wl - 0.3, wl + 0.6, h);
       params[v * 4 + 2] = strata;
       params[v * 4 + 3] = clamp(M[v] * 1.2 - 0.3 + RIV[v] + LAKE[v] * 0.5, 0, 1);
     }
@@ -426,7 +454,7 @@ export function buildTile(req: TileRequest): TileData {
     }
   }
 
-  const grid: Grid = { R, G, step, nb, H, WATER, W, T, M, RIV, VOL, KAR, N: normals, params, ground, foliage, F, T0, M0, V0, VAL, COV, MAT, POT, HERB, VOL0, LAKE, SV };
+  const grid: Grid = { R, G, step, nb, H, WATER, W, T, M, RIV, VOL, KAR, N: normals, params, ground, foliage, F, T0, M0, V0, VAL, COV, MAT, POT, HERB, VOL0, LAKE, SV, real };
   const flora = req.size <= FLORA_MAX_TILE ? placeFlora(req, grid) : NO_FLORA();
   const impostors = req.size > FLORA_MAX_TILE && req.size <= IMPOSTOR_MAX_TILE ? placeImpostors(req, grid) : new Float32Array(0);
   let grass: Float32Array = new Float32Array(0), flowers: Float32Array = new Float32Array(0);
@@ -480,7 +508,8 @@ function floraDensity(g: Grid, v: number, mix: Float32Array, t: number, year: nu
   for (let f = 0; f < SPECIES_COUNT; f++) out[f] = mix[f];
   loc.groves = mix[SPECIES_COUNT]; loc.size = mix[SPECIES_COUNT + 1];
   loc.size = loc.size || 1;
-  zones(t, h, z);
+  if (g.real) { out[Sp.Spruce] += out[Sp.SnowSpruce]; out[Sp.SnowSpruce] = 0; }
+  zones(t, h, z, g.real);
   const ny = g.N[v * 3 + 1];
   const slopeTrees = smoothstep(0.76, 0.9, ny);
   const vol = smoothstep(0.15, 0.45, bareLava(g.VOL0[v], year));
@@ -805,7 +834,7 @@ function placeGrass(req: TileRequest, g: Grid): [Float32Array, Float32Array] {
       const v = Math.round(fz) * (R + 1) + Math.round(fx);
       const h = surface(g, fx, fz);
       if (h < 2.2 || h < g.WATER[v] + 0.6) continue;
-      zones(g.T[v], h, z);
+      zones(g.T[v], h, z, g.real);
       let dens = 0, fdens = 0, fbest = 0, fw = -1;
       for (let k = 0; k < nb; k++) {
         const w = g.W[v * nb + k];
