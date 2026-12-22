@@ -22,7 +22,7 @@ realistic terrain.
 - **Large climate regions** (~50 km), so biomes are big and coherent.
 
 ### Biomes (inspired by Still Life)
-- **64 biomes**, picked by temperature, moisture and a slow *variant* noise, so one climate
+- **63 biomes**, picked by temperature, moisture and a slow *variant* noise, so one climate
   region can hold different sub-biomes (Still Life-style regional variants):
   - *Polar*: ice sheet, polar desert, frozen tundra, lush tundra (red shrubs), wooded tundra,
     snowy taiga, frozen taiga, snowy birch grove.
@@ -33,7 +33,7 @@ realistic terrain.
     grove, montane meadow, flower fields, prairie (yellow grass), wooded prairie, lush plains,
     fen, temperate marsh, cherry grove, pine woods, warm temperate woodlands, humid subtropical
     woods, bayou (bald cypresses), swamp.
-  - *Mediterranean*: forest, shrubland, lavender hills, steppe.
+  - *Mediterranean*: forest, shrubland, steppe.
   - *Tropical*: savanna, wooded savanna, baobab savanna, tropical dry forest, thorn forest,
     humid savanna, monsoon forest, bamboo forest, tropical rainforest, old-growth rainforest,
     jungle hills, mangrove swamp.
@@ -209,6 +209,8 @@ GitHub Actions**.
 
 ## Changelog
 
+- **v0.5.2** - Removed the lavender hills biome. Volcano summits no longer show a star pattern
+  (the flank gullies now fade out before the top).
 - **v0.5.1** - Fixed rivers floating above their channel: the water level now stays below the
   local banks (also where a river crosses a slope or reaches the coast). Performance: tree
   matrices built in the workers, only nearby trees and terrain cast shadows, fewer draw calls
