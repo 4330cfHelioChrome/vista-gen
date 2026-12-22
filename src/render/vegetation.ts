@@ -1,17 +1,49 @@
 import * as THREE from 'three';
-import { patchMaterial } from './atmosphere.ts';
+import { atmo, patchMaterial } from './atmosphere.ts';
 import { buildPlant } from './treeGen.ts';
-import { SPECIES, VARIANTS } from '../world/species.ts';
+import { SPECIES, MODELS, VARIANTS, YOUNG_VARIANTS } from '../world/species.ts';
 import { FLORA_STRIDE } from '../world/tileBuilder.ts';
 
 /** Procedural models, built on first use and shared by every Vegetation set. */
 const models = new Map<number, THREE.BufferGeometry>();
 function model(species: number, variant: number, lod: number): THREE.BufferGeometry {
-  const key = (species * VARIANTS + variant) * 3 + lod;
+  const key = (species * MODELS + variant) * 3 + lod;
   let g = models.get(key);
   if (!g) { g = buildPlant(species, variant, lod); models.set(key, g); }
   return g;
 }
+
+/**
+ * Growth, run per vertex: aLife = (year of birth, year of death, growth rate, height share of
+ * the model). Height follows the same curve as heightShare() in ecology.ts; a dead plant
+ * topples within a few years and then rots away.
+ */
+const GROW = /* glsl */ `
+  transformed *= pow(1.0 - exp(-max(uYear - aLife.x, 0.0) * aLife.z), 1.3) / aLife.w;
+  float vgGone = uYear - aLife.y;
+  if (vgGone > 0.0) {
+    float vgA = smoothstep(0.0, 5.0, vgGone) * 1.5;
+    transformed.xy = mat2(cos(vgA), sin(vgA), -sin(vgA), cos(vgA)) * transformed.xy;
+    transformed *= 1.0 - smoothstep(6.0, 14.0, vgGone);
+  }
+`;
+
+/** Shadow pass version, so shadows grow with the plants. */
+let depth: THREE.MeshDepthMaterial | null = null;
+function depthMaterial(): THREE.MeshDepthMaterial {
+  if (depth) return depth;
+  depth = new THREE.MeshDepthMaterial();
+  depth.onBeforeCompile = (s) => {
+    s.uniforms.uYear = atmo.uYear;
+    s.vertexShader = s.vertexShader
+      .replace('#include <common>', '#include <common>\nattribute vec4 aLife; uniform float uYear;')
+      .replace('#include <begin_vertex>', `#include <begin_vertex>\n#ifdef USE_INSTANCING\n${GROW}\n#endif`);
+  };
+  depth.customProgramCacheKey = () => 'vg-flora-depth';
+  return depth;
+}
+
+const lifeOf = (m: THREE.InstancedMesh) => m.geometry.getAttribute('aLife') as THREE.InstancedBufferAttribute;
 
 /**
  * One set of plants (near, mid or far ring). Every (species, variant) pair is one
@@ -48,9 +80,10 @@ export class Vegetation {
     const material = new THREE.MeshStandardMaterial({ vertexColors: true, roughness: 0.95, metalness: 0, side: THREE.DoubleSide });
     return patchMaterial(material, {
       cacheKey: 'vg-flora',
-      vertexHeader: /* glsl */ `attribute float aLeaf;`,
+      vertexHeader: /* glsl */ `attribute float aLeaf; attribute vec4 aLife;`,
       vertexBegin: /* glsl */ `
         #ifdef USE_INSTANCING
+          ${GROW}
           // Wind: the whole plant sways from its base; leaves also flutter.
           float vgPh = instanceMatrix[3].x * 0.05 + instanceMatrix[3].z * 0.07;
           float vgSway = max(transformed.y - 1.0, 0.0) * 0.008;
@@ -69,6 +102,8 @@ export class Vegetation {
           #ifdef USE_INSTANCING_COLOR
             vColor.xyz /= max(instanceColor.xyz, vec3(1e-3));
             vColor.xyz *= mix(vec3(1.0), instanceColor.xyz, aLeaf);
+            // Leaves turn brown in a plant's last years.
+            vColor.xyz = mix(vColor.xyz, vec3(0.13, 0.085, 0.045), aLeaf * smoothstep(-6.0, 0.0, uYear - aLife.y));
           #endif`],
       ],
     });
@@ -77,11 +112,17 @@ export class Vegetation {
   private mesh(key: number, need: number): THREE.InstancedMesh {
     let m = this.meshes.get(key);
     if (m && m.instanceMatrix.count >= need) return m;
-    if (m) { this.group.remove(m); m.dispose(); }
+    if (m) { this.group.remove(m); m.dispose(); m.geometry.dispose(); }
     const cap = THREE.MathUtils.ceilPowerOfTwo(Math.max(need, 16));
-    const sp = Math.floor(key / VARIANTS), v = key % VARIANTS;
-    m = new THREE.InstancedMesh(model(sp, v, this.lod), this.material, cap);
+    const sp = Math.floor(key / MODELS), v = key % MODELS;
+    // The model's buffers are shared; only the per-plant life data belongs to this mesh.
+    const src = model(sp, v, this.lod), geo = new THREE.BufferGeometry();
+    for (const [name, a] of Object.entries(src.attributes)) geo.setAttribute(name, a);
+    if (src.index) geo.setIndex(src.index);
+    geo.setAttribute('aLife', new THREE.InstancedBufferAttribute(new Float32Array(cap * 4), 4));
+    m = new THREE.InstancedMesh(geo, this.material, cap);
     m.castShadow = this.castShadow;
+    if (this.castShadow) m.customDepthMaterial = depthMaterial();
     m.receiveShadow = true;
     m.frustumCulled = false; // instances span many tiles
     m.instanceColor = new THREE.InstancedBufferAttribute(new Float32Array(cap * 3), 3);
@@ -94,10 +135,15 @@ export class Vegetation {
   rebuild(lists: Float32Array[]): void {
     const S = FLORA_STRIDE, V = this.variants;
     const counts = new Map<number, number>();
-    const fold = (key: number) => { const sp = Math.floor(key / VARIANTS); return sp * VARIANTS + ((key - sp * VARIANTS) % V); };
+    const Y = VARIANTS + YOUNG_VARIANTS;
+    // Fold variants onto fewer meshes, but never a sapling onto a mature tree.
+    const fold = (key: number) => {
+      const sp = Math.floor(key / MODELS), v = key - sp * MODELS;
+      return sp * MODELS + (v < VARIANTS ? v % V : V === VARIANTS ? v : v < Y ? VARIANTS : Y);
+    };
     for (const l of lists) {
       for (let i = 0; i < l.length; i += S) {
-        if (!this.accept(Math.floor(l[i] / VARIANTS))) continue;
+        if (!this.accept(Math.floor(l[i] / MODELS))) continue;
         const k = fold(l[i]);
         counts.set(k, (counts.get(k) ?? 0) + 1);
       }
@@ -111,7 +157,7 @@ export class Vegetation {
         if (l[i] !== last) {
           if (mesh) fill.set(k, n);
           last = l[i];
-          ok = this.accept(Math.floor(last / VARIANTS));
+          ok = this.accept(Math.floor(last / MODELS));
           k = fold(last);
           mesh = ok ? this.meshes.get(k) : undefined;
           n = fill.get(k) ?? 0;
@@ -119,6 +165,7 @@ export class Vegetation {
         if (!mesh) continue;
         mesh.instanceMatrix.array.set(l.subarray(i + 1, i + 17), n * 16);
         mesh.instanceColor!.array.set(l.subarray(i + 17, i + 20), n * 3);
+        lifeOf(mesh).array.set(l.subarray(i + 20, i + 24), n * 4);
         n++;
       }
       if (mesh) fill.set(k, n);
@@ -129,6 +176,7 @@ export class Vegetation {
       if (m.count) {
         m.instanceMatrix.clearUpdateRanges(); m.instanceMatrix.addUpdateRange(0, m.count * 16); m.instanceMatrix.needsUpdate = true;
         const c = m.instanceColor!; c.clearUpdateRanges(); c.addUpdateRange(0, m.count * 3); c.needsUpdate = true;
+        const a = lifeOf(m); a.clearUpdateRanges(); a.addUpdateRange(0, m.count * 4); a.needsUpdate = true;
       }
     }
   }
