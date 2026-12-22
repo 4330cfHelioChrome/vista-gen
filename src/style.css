@@ -39,6 +39,7 @@ button:hover { background: rgba(255, 255, 255, 0.16); }
 .help b { color: var(--text); font-weight: 600; }
 #info { left: 14px; bottom: 14px; padding: 8px 12px; min-width: 220px; }
 #biome { font-size: 15px; font-weight: 600; }
+#succession { font-size: 12px; margin-top: 2px; }
 #stats { color: var(--muted); font-size: 12px; margin-top: 2px; font-variant-numeric: tabular-nums; white-space: pre; }
 #toast {
   position: absolute; left: 50%; top: 18px; transform: translateX(-50%); padding: 7px 14px;
