@@ -3,7 +3,7 @@ import { BIOMES, biomeWeights } from './biomes.ts';
 
 export const SEA_LEVEL = 0;
 /** Bump when generation changes, so cached tiles from older versions are not reused. */
-export const GENERATOR_VERSION = 5;
+export const GENERATOR_VERSION = 6;
 
 export interface Sample {
   /** Terrain height in meters (sea level = 0). */
@@ -185,7 +185,9 @@ export class World {
         if (k > 1 - crater) cone -= Math.pow((k - (1 - crater)) / crater, 2) * 220;
         // Gullies running down the flanks.
         const ang = Math.atan2(z / 26000 - vc.pz, x / 26000 - vc.px);
-        cone *= 1 - 0.035 * Math.pow(Math.abs(Math.sin(ang * 14 + this.detail.at(d * 40, 3) * 2)), 3) * k;
+        // They fade out toward the summit, where all radial lines would meet in a star.
+        const gully = smoothstep(0.05, 0.3, k) * (1 - smoothstep(0.55, 0.85, k));
+        cone *= 1 - 0.05 * Math.pow(Math.abs(Math.sin(ang * 14 + this.detail.at(d * 40, 3) * 2)), 3) * gully;
         const base0 = Math.max(h, -60);
         const v = base0 + cone;
         const blend = smoothstep(0, 0.25, k);
