@@ -6,7 +6,8 @@ import { RenderPass } from 'three/addons/postprocessing/RenderPass.js';
 import { UnrealBloomPass } from 'three/addons/postprocessing/UnrealBloomPass.js';
 import { OutputPass } from 'three/addons/postprocessing/OutputPass.js';
 import { World, makeSample } from './world/generator.ts';
-import { BIOMES } from './world/biomes.ts';
+import { BIOMES, biomeWeights } from './world/biomes.ts';
+import { Ecology, MAX_YEAR, START_YEAR, climateM, climateT, makeSite, makeState, stageName } from './world/ecology.ts';
 import { hashSeed } from './world/noise.ts';
 import { atmo } from './render/atmosphere.ts';
 import { createTerrainMaterial } from './render/terrainMaterial.ts';
@@ -101,6 +102,7 @@ const sky = new SkySystem(renderer, scene);
 const controls = new FlyControls(camera, canvas);
 
 let world = new World(0);
+let ecology = new Ecology(0);
 let worldVersion = 0;
 const sample = makeSample();
 let seedText = '';
@@ -113,7 +115,7 @@ function shareUrl(): string {
   const p = camera.position;
   const q = new URLSearchParams({
     seed: seedText, x: p.x.toFixed(0), y: p.y.toFixed(0), z: p.z.toFixed(0),
-    yaw: controls.yaw.toFixed(3), pitch: controls.pitch.toFixed(3), t: sky.time.toFixed(2),
+    yaw: controls.yaw.toFixed(3), pitch: controls.pitch.toFixed(3), t: sky.time.toFixed(2), yr: year.toFixed(0),
   });
   return `${location.origin}${location.pathname}#${q}`;
 }
@@ -143,6 +145,7 @@ function setSeed(text: string, keepPosition = false): void {
   $<HTMLInputElement>('seed').value = seedText;
   const s = hashSeed(seedText);
   world = new World(s);
+  ecology = new Ecology(s);
   worldVersion++;
   terrain.setSeed(s);
   if (!keepPosition) findSpawn();
@@ -166,6 +169,24 @@ $<HTMLInputElement>('seed').onkeydown = (e) => { if (e.key === 'Enter') setSeed(
 $('seed-rand').onclick = () => setSeed(String(Math.floor(Math.random() * 1e9)));
 timeInput.oninput = () => { sky.time = Number(timeInput.value); };
 $<HTMLInputElement>('cycle').onchange = (e) => { sky.auto = (e.target as HTMLInputElement).checked; };
+// Vegetation time: the slider jumps to a year, "Grow" lets the years run.
+const yearInput = $<HTMLInputElement>('year');
+let year = START_YEAR, growing = false;
+function setYear(y: number): void {
+  year = Math.min(MAX_YEAR, Math.max(0, Number.isFinite(y) ? y : START_YEAR));
+  terrain.year = year;
+  atmo.uYear.value = year;
+}
+function setGrowing(on: boolean): void {
+  if (on && year >= MAX_YEAR) setYear(0);
+  growing = terrain.playing = on;
+  terrain.speed = Number($<HTMLSelectElement>('grow-speed').value);
+  $('grow').textContent = on ? '⏸ Pause' : '▶ Grow';
+}
+yearInput.oninput = () => setYear(Number(yearInput.value));
+$('grow-speed').onchange = () => setGrowing(growing);
+$('grow').onclick = () => setGrowing(!growing);
+
 $<HTMLSelectElement>('view-dist').onchange = (e) => {
   terrain.viewDistance = Number((e.target as HTMLSelectElement).value);
   terrain.invalidate();
@@ -217,6 +238,7 @@ window.addEventListener('keydown', (e) => {
   if ((e.target as HTMLElement).tagName === 'INPUT') return;
   if (e.code === 'KeyH') $('ui').classList.toggle('hidden');
   if (e.code === 'KeyP') screenshot();
+  if (e.code === 'KeyG') setGrowing(!growing);
 });
 
 function resize(): void {
@@ -233,6 +255,7 @@ window.addEventListener('resize', resize);
 // ---------------------------------------------------------------- start
 {
   const h = readHash();
+  setYear(Number(h.yr ?? START_YEAR));
   setSeed(h.seed ?? 'vista', 'x' in h);
   if ('x' in h) {
     camera.position.set(Number(h.x), Number(h.y), Number(h.z));
@@ -254,14 +277,31 @@ function describe(): string {
   if (s.volcano > 0.85) return 'Volcano crater';
   if (s.volcano > 0.2) return 'Volcano';
   if (s.karst > 0.5) return 'Karst towers';
-  zones(s.t, s.h, zone);
+  const st = localState;
+  zones(st.t, s.h, zone);
   if (zone.snow > 0.5) return s.mountain > 0.3 ? 'Snowy peaks' : 'Glacier';
   if (zone.scree > 0.5) return 'Stony peaks';
   if (zone.alp > 0.5) return 'Alpine meadow';
   if (zone.sub > 0.5) return 'Subalpine forest';
   if (s.h < 4) return s.t < 0.25 ? 'Stony shore' : 'Beach';
   if (s.river > 0.1) return 'River valley';
-  return BIOMES[s.biome].name;
+  return BIOMES[biomeWeights(st.t, st.m, site.v, weights, true)].name;
+}
+const site = makeSite(), localState = makeState(), firstState = makeState(), weights = new Float32Array(BIOMES.length);
+/** Succession at the camera: what the plants have made of this place since year 0. */
+function succession(): string {
+  const s = sample;
+  if (s.h < 1.5 || s.water > s.h) return '';
+  const now = biomeWeights(localState.t, localState.m, site.v, weights, true);
+  ecology.state(site, 0, firstState);
+  const first = biomeWeights(firstState.t, firstState.m, site.v, weights, true);
+  return stageName(localState) + (first !== now ? ` · was ${BIOMES[first].name}` : '');
+}
+/** Climate drift in rough real units, for the info panel. */
+function climateLabel(): string {
+  const dt = climateT(year) * 45, dm = climateM(year) * 100;
+  const sign = (v: number, d: number) => (v < 0 ? '−' : '+') + Math.abs(v).toFixed(d);
+  return `climate ${sign(dt, 1)} °C, ${sign(dm, 0)} % moisture`;
 }
 
 // ---------------------------------------------------------------- loop
@@ -271,13 +311,17 @@ const groundAt = (x: number, z: number) => world.height(x, z);
 
 function frame(): void {
   clock.update();
-  const dt = Math.min(clock.getDelta(), 0.1);
+  const real = clock.getDelta(), dt = Math.min(real, 0.1);
   atmo.uTime.value += dt;
   controls.update(dt, groundAt);
   camera.updateMatrixWorld();
 
   const p = camera.position;
   world.sample(p.x, p.z, sample);
+  if (growing) {
+    setYear(year + Math.min(real, 0.5) * terrain.speed);
+    if (year >= MAX_YEAR) setGrowing(false);
+  }
   const above = p.y - Math.max(sample.h, 0);
   terrain.update(p, above, controls.velocity, dt);
   atmo.uSplitK.value = terrain.splitK;
@@ -294,7 +338,12 @@ function frame(): void {
     statTimer = 0;
     if (sky.auto) timeInput.value = String(sky.time);
     timeLabel.textContent = fmtTime(sky.time);
+    if (document.activeElement !== yearInput || growing) yearInput.value = String(year);
+    $('year-label').textContent = `${year.toFixed(0)} · ${climateLabel()}`;
+    ecology.site(p.x, p.z, sample.t, sample.m, sample.v, sample.valley, year, site);
+    ecology.state(site, year, localState);
     $('biome').textContent = describe();
+    $('succession').textContent = succession();
     $('stats').textContent =
       `alt ${p.y.toFixed(0)} m · ground ${sample.h.toFixed(0)} m\n` +
       `x ${p.x.toFixed(0)}  z ${p.z.toFixed(0)} · speed ${controls.speed.toFixed(0)} m/s\n` +
@@ -307,4 +356,4 @@ function frame(): void {
 requestAnimationFrame(frame);
 
 // Debug hook for automated screenshots.
-Object.assign(window, { __vista: { camera, controls, sky, terrain, world: () => world, setSeed, atmo, renderer, scene, bloom, grass, impostors } });
+Object.assign(window, { __vista: { camera, controls, sky, terrain, world: () => world, setSeed, setYear, setGrowing, atmo, renderer, scene, bloom, grass, impostors } });
