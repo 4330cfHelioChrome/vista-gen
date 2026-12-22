@@ -55,9 +55,9 @@ export class Terrain {
   private keys = { flora: '', mid: '', far: '', grass: '', imp: '' };
   /** Trees on tiles closer than this cast shadows. */
   /** Plants within this distance get full models and cast shadows (set by the quality preset). */
-  detailRange = 180;
+  detailRange = 140;
   /** Up to here: lighter models without shadows; beyond: trunk + crown solids. */
-  midRange = 420;
+  midRange = 360;
   private prefetchTimer = 0;
   private regrowTimer = 0;
   private refreshTimer = 0;
@@ -123,7 +123,8 @@ export class Terrain {
     return out;
   }
 
-  update(cam: THREE.Vector3, aboveGround: number, velocity: THREE.Vector3, dt: number): void {
+  update(camera: THREE.PerspectiveCamera, aboveGround: number, velocity: THREE.Vector3, dt: number): void {
+    const cam = camera.position;
     if (this.lastPos.distanceTo(cam) > 24) {
       this.lastPos.copy(cam);
       this.cam.copy(cam);
@@ -165,7 +166,11 @@ export class Terrain {
     if (this.regrowTimer > 0.1) { this.regrowTimer = 0; this.regrow(); }
     // Vegetation updates are collected and uploaded a few times a second.
     this.refreshTimer += dt;
-    if (this.floraDirty || (this.grown && this.refreshTimer > 0.35)) this.refreshInstances();
+    // Turning the camera brings other tiles into the (padded) view: that cannot wait.
+    camera.getWorldDirection(this.dir);
+    const turned = this.dir.dot(this.viewDir) < Math.cos(0.2);
+    const models = this.r.vegetation.outdated || this.r.midVegetation.outdated || this.r.farVegetation.outdated;
+    if (turned || (models && this.refreshTimer > 0.15) || (this.floraDirty && this.refreshTimer > 0.15) || (this.grown && this.refreshTimer > 0.35)) this.refreshInstances(camera);
   }
 
   private get ahead(): number { return this.playing ? 25 * Math.max(1, this.speed / 8) : 10; }
@@ -308,7 +313,31 @@ export class Terrain {
     this.floraDirty = true;
   }
 
-  private refreshInstances(): void {
+  private dir = new THREE.Vector3();
+  private viewDir = new THREE.Vector3();
+  private wide = new THREE.PerspectiveCamera();
+  private frustum = new THREE.Frustum();
+  private box = new THREE.Box3();
+  /** View frustum widened by 18 degrees on every side, so small turns need no new upload. */
+  private updateFrustum(camera: THREE.PerspectiveCamera): void {
+    camera.getWorldDirection(this.viewDir);
+    const pad = 0.32, half = (camera.fov * Math.PI) / 360;
+    const v = Math.min(1.45, half + pad), h = Math.min(1.45, Math.atan(Math.tan(half) * camera.aspect) + pad);
+    const w = this.wide;
+    w.position.copy(camera.position); w.quaternion.copy(camera.quaternion);
+    w.fov = (v * 360) / Math.PI; w.aspect = Math.tan(h) / Math.tan(v); w.near = 0.1; w.far = 1e6;
+    w.updateProjectionMatrix(); w.updateMatrixWorld();
+    this.frustum.setFromProjectionMatrix(w.projectionMatrix.clone().multiply(w.matrixWorldInverse));
+  }
+
+  private refreshInstances(camera: THREE.PerspectiveCamera): void {
+    this.updateFrustum(camera);
+    const seen = (t: Tile) => {
+      const m = 30; // tree crowns and the 24 m the camera may move before the next update
+      this.box.min.set(t.x - m, t.data!.minY - m, t.z - m);
+      this.box.max.set(t.x + t.size + m, t.data!.maxY + 60, t.z + t.size + m);
+      return this.frustum.intersectsBox(this.box);
+    };
     this.floraDirty = false; this.grown = false; this.refreshTimer = 0;
     const vis = [...this.tiles.values()].filter((t) => t.mesh?.visible && t.data);
     const c = this.cam;
@@ -316,17 +345,17 @@ export class Terrain {
       const dx = Math.max(t.x - c.x, 0, c.x - (t.x + t.size)), dz = Math.max(t.z - c.z, 0, c.z - (t.z + t.size));
       return dx * dx + dz * dz < r * r;
     };
-    const allFlora = vis.filter((t) => t.data!.flora.length);
+    const allFlora = vis.filter((t) => t.data!.flora.runs.length);
     const flora = allFlora.filter((t) => within(t, this.detailRange));
-    const mid = allFlora.filter((t) => !within(t, this.detailRange) && within(t, this.midRange));
-    const far = allFlora.filter((t) => !within(t, this.midRange));
-    const grass = vis.filter((t) => (t.data!.grass.length || t.data!.flowers.length) && within(t, this.grassRange));
-    const imp = vis.filter((t) => t.data!.impostors.length);
+    const mid = allFlora.filter((t) => seen(t) && !within(t, this.detailRange) && within(t, this.midRange));
+    const far = allFlora.filter((t) => seen(t) && !within(t, this.midRange));
+    const grass = vis.filter((t) => (t.data!.grass.length || t.data!.flowers.length) && within(t, this.grassRange) && seen(t));
+    const imp = vis.filter((t) => t.data!.impostors.length && seen(t));
     const key = (l: Tile[]) => l.map((t) => `${t.key}@${t.data!.year}`).sort().join('|');
     const kf = key(flora), km = key(mid), kr = key(far), kg = key(grass), ki = key(imp);
-    if (kf !== this.keys.flora) { this.keys.flora = kf; this.r.vegetation.rebuild(flora.map((t) => t.data!.flora)); }
-    if (km !== this.keys.mid) { this.keys.mid = km; this.r.midVegetation.rebuild(mid.map((t) => t.data!.flora)); }
-    if (kr !== this.keys.far) { this.keys.far = kr; this.r.farVegetation.rebuild(far.map((t) => t.data!.flora)); }
+    if (kf !== this.keys.flora || this.r.vegetation.outdated) { this.keys.flora = kf; this.r.vegetation.rebuild(flora.map((t) => t.data!.flora)); }
+    if (km !== this.keys.mid || this.r.midVegetation.outdated) { this.keys.mid = km; this.r.midVegetation.rebuild(mid.map((t) => t.data!.flora)); }
+    if (kr !== this.keys.far || this.r.farVegetation.outdated) { this.keys.far = kr; this.r.farVegetation.rebuild(far.map((t) => t.data!.flora)); }
     if (kg !== this.keys.grass) {
       this.keys.grass = kg;
       this.r.grass.rebuild(grass.map((t) => t.data!.grass));
