@@ -28,6 +28,7 @@ export class WorkerPool {
     }
   }
 
+  get size(): number { return this.workers.length; }
   get busy(): number { return this.running.size + this.queue.length; }
 
   submit(req: TileRequest, priority: number): { promise: Promise<TileData>; job: Job } {
