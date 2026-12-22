@@ -10,7 +10,9 @@ import { EarthWorld, MAX_LAT, MIN_LAT, parsePlace, type EarthConfig, type Terrai
 import { PLACES, type Place } from './world/places.ts';
 import { BIOMES, biomeWeights } from './world/biomes.ts';
 import { Ecology, MAX_YEAR, START_YEAR, climateM, climateT, makeSite, makeState, stageName } from './world/ecology.ts';
-import { hashSeed } from './world/noise.ts';
+import { hashSeed, smoothstep } from './world/noise.ts';
+import type { Habitat } from './world/birdSpecies.ts';
+import { Birds, FLOCKS, type BirdWorld } from './render/birds.ts';
 import { atmo } from './render/atmosphere.ts';
 import { createTerrainMaterial } from './render/terrainMaterial.ts';
 import { Terrain } from './render/terrain.ts';
@@ -113,15 +115,18 @@ const grass = new Grass('grass');
 const flowers = new Grass('flowers', grass.material);
 remember(grass.material);
 const impostors = new Impostors();
+const birds = new Birds();
+remember(birds.material);
 makeCSM('medium');
 setupCSM(terrainMat);
 setupCSM(vegetation.material);
 setupCSM(water.material);
 setupCSM(water.inlandMaterial);
 setupCSM(grass.material);
+setupCSM(birds.material);
 
 const terrain = new Terrain(terrainMat, water.inlandMaterial, { vegetation, midVegetation, farVegetation, grass, flowers, impostors });
-scene.add(terrain.group, vegetation.group, midVegetation.group, farVegetation.group, grass.mesh, flowers.mesh, impostors.group, water.mesh);
+scene.add(terrain.group, vegetation.group, midVegetation.group, farVegetation.group, grass.mesh, flowers.mesh, impostors.group, water.mesh, birds.group);
 const sky = new SkySystem(renderer, scene);
 const controls = new FlyControls(camera, canvas);
 
@@ -179,6 +184,7 @@ function setSeed(text: string, keepPosition = false): void {
   worldVersion++;
   earth = null; visit++; arriving = false;
   terrain.setWorld(s, null);
+  birds.clear();
   showWorldRows();
   if (!keepPosition) findSpawn();
 }
@@ -210,6 +216,7 @@ async function setEarth(at: { lat: number; lon: number } | Place, exag: number, 
   controls.velocity.set(0, 0, 0);
   if (!keep) camera.position.set(0, 1e4, 0);
   terrain.setWorld(EARTH_SEED, cfg);
+  birds.clear();
   showWorldRows();
   $<HTMLSelectElement>('place').value = String(PLACES.findIndex((p) => p.lat === at.lat && p.lon === at.lon));
   $<HTMLInputElement>('coords').value = `${at.lat}, ${at.lon}`;
@@ -346,9 +353,11 @@ function applyQuality(q: string): void {
   renderer.setPixelRatio(Math.min(window.devicePixelRatio, q === 'high' ? 2 : q === 'low' ? 1 : 1.5));
   resize();
   makeCSM(q);
+  birds.maxFlocks = FLOCKS[q] ?? FLOCKS.medium;
   terrain.invalidate();
 }
 $<HTMLSelectElement>('quality').onchange = (e) => applyQuality((e.target as HTMLSelectElement).value);
+$<HTMLInputElement>('birds').onchange = (e) => { birds.enabled = (e.target as HTMLInputElement).checked; };
 const clouds = $<HTMLInputElement>('clouds');
 const skyU = (sky.sky.material as THREE.ShaderMaterial).uniforms;
 clouds.value = String(skyU.cloudCoverage.value);
@@ -474,6 +483,33 @@ function where(x: number, z: number): string {
 }
 const groundAt = (x: number, z: number) => world.height(x, z);
 
+// ---------------------------------------------------------------- birds
+const near = makeSample(), birdZone: Zones = { sub: 0, alp: 0, scree: 0, snow: 0 };
+const birdWorld: BirdWorld = {
+  surface(x, z) { world.sample(x, z, near); return Math.max(near.h, near.water, 0); },
+  habitat(x, z): Habitat {
+    // Look around: water and relief within a few hundred meters.
+    let wet = 0, fresh = 0, lo = Infinity, hi = -Infinity;
+    for (let i = 0; i < 9; i++) {
+      const a = i * 2.4, d = i === 8 ? 0 : i % 2 ? 180 : 380; // the last one is the place itself
+      world.sample(x + Math.cos(a) * d, z + Math.sin(a) * d, near);
+      const lake = near.water > near.h;
+      if (lake) fresh++; else if (near.h < 0) wet++;
+      const h = Math.max(near.h, near.water, 0);
+      lo = Math.min(lo, h); hi = Math.max(hi, h);
+    }
+    const s = near, sea = s.h < 0 && s.water <= s.h ? 1 : 0;
+    zones(s.t, s.h, birdZone, !!earth);
+    const high = birdZone.alp + birdZone.scree + birdZone.snow * 0.6;
+    const k = earth ? earth.cfg.exag : 1;
+    return {
+      t: s.t, m: s.m, alt: Number(meters(s.h)), sea, coast: wet > 0 && wet < 9 ? 1 : 0, lake: Math.min(1, fresh / 3),
+      mountain: Math.max(smoothstep(130, 330, (hi - lo) / k), high),
+      trees: smoothstep(0.35, 0.6, s.m) * (1 - Math.min(1, high)) * (sea ? 0 : 1), night: atmo.uNight.value,
+    };
+  },
+};
+
 function frame(): void {
   clock.update();
   const real = clock.getDelta(), dt = Math.min(real, 0.1);
@@ -494,6 +530,7 @@ function frame(): void {
   atmo.uFloraDist.value = terrain.floraDistance;
   followEarth();
   water.update(camera, groundAt, worldVersion);
+  if (!arriving) birds.update(dt, p, controls.velocity, birdWorld, atmo.uNight.value, controls.yaw);
   sky.update(dt, camera, scene, csm);
   csm?.update();
   scheduleShadows();
@@ -517,11 +554,12 @@ function frame(): void {
       `${where(p.x, p.z)} · speed ${controls.speed.toFixed(0)} m/s\n` +
       `${fps.toFixed(0)} fps · tiles ${terrain.tileCount}` + (terrain.loading ? ` (+${terrain.loading})` : '') +
       ` · cache ${terrain.cached}\n` +
-      `trees ${vegetation.total + midVegetation.total + farVegetation.total} · far trees ${impostors.total} · grass ${grass.count} · flowers ${flowers.count}`;
+      `trees ${vegetation.total + midVegetation.total + farVegetation.total} · far trees ${impostors.total} · grass ${grass.count} · flowers ${flowers.count}` +
+      (birds.total ? `\n${birds.total} birds: ${birds.names}` : '');
   }
   requestAnimationFrame(frame);
 }
 requestAnimationFrame(frame);
 
 // Debug hook for automated screenshots.
-Object.assign(window, { __vista: { camera, controls, sky, terrain, world: () => world, setSeed, setEarth, PLACES, setYear, setGrowing, atmo, renderer, scene, bloom, grass, impostors } });
+Object.assign(window, { __vista: { camera, controls, sky, terrain, world: () => world, setSeed, setEarth, PLACES, setYear, setGrowing, atmo, renderer, scene, bloom, grass, impostors, birds } });
