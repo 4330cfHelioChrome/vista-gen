@@ -48,6 +48,28 @@ realistic terrain.
   no trees) -> stony peaks (scree) -> snow / glacier. Plus volcanic basalt and ash, limestone
   karst, beaches, stony shores, river and lake banks.
 
+- **Biomes interlock**: plants and colors use wider transition zones than the terrain shape, and
+  two scales of local climate noise break borders into tongues and outlying groves. Valley
+  floors are damper. Every plant draws its species at its own spot, so species mix across borders.
+
+### Living vegetation (time)
+- **Vegetation year** slider (0-3000) and a **Grow** button (key **G**) with 2 / 8 / 25 years per
+  second. Year 0 is bare ground; the app starts in year 600 (mature vegetation).
+- **Succession model** (`src/world/ecology.ts`), run in 20-year steps for every place: herbs build
+  soil, light-loving pioneers (birch, aspen, pine, acacia) take the open land, shade-tolerant
+  trees (beech, spruce, fir...) replace them.
+- **Plants change the biome**: closing tree cover recycles rain and raises the local moisture,
+  which selects the biome, e.g. a steppe grows into woodland. The climate also drifts slowly
+  (about +-3 degrees C) and biomes, tree line and snow line follow with a lag.
+- **Fires** (common in dry land, rare in wet land) burn patches; dead snags stand for some
+  decades while the succession starts over there. Plants slowly colonize volcano flanks.
+- **Each plant has a life**: it sprouts, follows a Chapman-Richards height curve (fast pioneers,
+  slow climax trees), dies of age or fire, topples and rots; its gap is seeded again. Trees have
+  separate sapling, young and mature models (young trees keep a single leader and low branches).
+- Growth runs in the vertex shader (shadows too); workers regrow tiles in the background, nearest
+  first, reusing the stored terrain samples. All of it is a pure function of seed, position and
+  year, so the same link always shows the same forest.
+
 ### Trees (procedural)
 - **41 plant species grown by an algorithm** (`src/render/treeGen.ts`), not hand-made meshes:
   spruce, fir, Douglas fir, Scots pine, ponderosa pine, larch, redwood, cedar, cypress, bald
@@ -112,10 +134,11 @@ realistic terrain.
 | Q / Ctrl | Down |
 | Shift | 6× speed |
 | Mouse wheel | Change base speed |
+| G | Start / pause vegetation growth |
 | H | Hide / show UI |
 | P | Screenshot |
 
-URL hash stores the view: `#seed=vista&x=…&y=…&z=…&yaw=…&pitch=…&t=…` (use **Copy link**).
+URL hash stores the view: `#seed=vista&x=…&y=…&z=…&yaw=…&pitch=…&t=…&yr=…` (`t` = hour, `yr` = vegetation year) (use **Copy link**).
 
 ## Run locally
 
@@ -133,7 +156,7 @@ Open the printed `http://localhost:5173` URL. Other scripts:
 
 - `npm run build` — type-check and build the static site into `dist/`.
 - `npm run preview` — serve `dist/` locally.
-- `npm run preview-map -- <seed> <sizeKm> <out.png>` — render a top-down biome map of a seed
+- `npm run preview-map -- <seed> <sizeKm> <out.png> [year] [x] [z]` — render a top-down biome map of a seed
   (for tuning the generator without a browser).
 
 ## Project layout
@@ -146,6 +169,7 @@ src/world/noise.ts         Seeded PRNG, simplex fBm / ridged noise helpers
 src/world/biomes.ts        Biome table (climate center, grass / foliage / patch colors, species mix, terrain shaping)
 src/world/species.ts       Plant species table (kind, leaf color, foliage tint, impostor shape)
 src/world/generator.ts     Height + climate function: continents, mountains, rivers, dunes, mesas
+src/world/ecology.ts       Succession model: soil, light, moisture feedback, climate drift, fires, plant lives
 src/world/tileBuilder.ts   Builds one terrain tile mesh + vegetation instances
 src/world/tile.worker.ts   Web Worker entry that runs tileBuilder off the main thread
 src/world/workerPool.ts    Priority queue of tile jobs over several workers
@@ -209,6 +233,10 @@ GitHub Actions**.
 
 ## Changelog
 
+- **v0.6** - Time: vegetation grows, competes, burns and spreads over 3000 years, and biomes change
+  with it (year slider, Grow button). Sapling / young / mature tree models. Softer, interlocking
+  biome borders. Volcanoes: removed the zigzag "lightning" gullies; rivers, lakes and karst
+  towers no longer cut through the cone.
 - **v0.5.2** - Removed the lavender hills biome. Volcano summits no longer show a star pattern
   (the flank gullies now fade out before the top).
 - **v0.5.1** - Fixed rivers floating above their channel: the water level now stays below the
