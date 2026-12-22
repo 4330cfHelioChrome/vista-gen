@@ -63,6 +63,22 @@ realistic terrain.
   (about +-3 degrees C) and biomes, tree line and snow line follow with a lag.
 - **Fires** (common in dry land, rare in wet land) burn patches; dead snags stand for some
   decades while the succession starts over there. Plants slowly colonize volcano flanks.
+- **Every species lives differently** (`src/world/traits.ts`): shade tolerance, growth time, life
+  span, seed dispersal radius, age at first seed, vigor (surviving the crowding of a young
+  stand) and fire resistance. Examples:
+
+  | Species | Seed radius | First seed | 2/3 height | Life span | Vigor | Survives fire |
+  | --- | --- | --- | --- | --- | --- | --- |
+  | Aspen | 650 m | 9 y | 14 y | 90 y | 0.40 | rarely |
+  | Birch | 420 m | 10 y | 17 y | 110 y | 0.45 | rarely |
+  | Scots pine | 160 m | 12 y | 30 y | 300 y | 0.65 | often |
+  | Oak | 70 m | 30 y | 50 y | 500 y | 0.70 | often |
+  | Beech | 35 m | 40 y | 60 y | 350 y | 0.70 | almost never |
+  | Redwood | 60 m | 20 y | 70 y | 1500 y | 0.85 | mostly |
+
+- **Seed travels**: each species starts from its own scattered mother trees and advances one
+  dispersal radius per generation, so birch covers open land within decades while beech needs
+  centuries. Burnt patches are reseeded from their unburnt edge.
 - **Each plant has a life**: it sprouts, follows a Chapman-Richards height curve (fast pioneers,
   slow climax trees), dies of age or fire, topples and rots; its gap is seeded again. Trees have
   separate sapling, young and mature models (young trees keep a single leader and low branches).
@@ -85,12 +101,14 @@ realistic terrain.
 - **Natural placement**: a stand-density noise forms groves and clearings; each species grows
   in clumps; trees are smaller at forest edges and near the tree line; undergrowth thickens at
   stand edges; reeds grow along wet banks.
-- **Three detail rings**: full models with shadows within ~180 m, lighter models without
-  shadows up to ~420 m, then a trunk + crown solid shaped like the species (~20 triangles);
+- **Three detail rings**: full models with shadows within ~140 m, lighter models without
+  shadows up to ~360 m, then a trunk + crown solid shaped like the species (~20 triangles);
   beyond, distant forests are low-poly impostors that keep each species' crown color. The
-  Quality setting scales these ranges (Low: 110 / 280 m, High: 260 / 600 m).
-- **Cheap streaming**: plant instance matrices are composed in the Web Workers, so when new
-  tiles arrive the main thread only copies arrays (no stutter while flying).
+  Quality setting scales these ranges (Low: 100 / 260 m, High: 260 / 600 m). Young
+  trees use simpler models, plants too small to see are left out of the farther rings, and only
+  tiles in view are uploaded.
+- **Cheap streaming**: plant matrices are composed and plant models are grown in Web Workers;
+  the main thread only copies blocks of memory (no stutter while flying or growing).
 
 ### Level of detail (inspired by Voxy, Distant Horizons, DH SeedGen and Voxygen)
 - **Quadtree LOD from 128 m to 32 km tiles**, view distance up to **128 km**.
@@ -169,6 +187,7 @@ src/world/noise.ts         Seeded PRNG, simplex fBm / ridged noise helpers
 src/world/biomes.ts        Biome table (climate center, grass / foliage / patch colors, species mix, terrain shaping)
 src/world/species.ts       Plant species table (kind, leaf color, foliage tint, impostor shape)
 src/world/generator.ts     Height + climate function: continents, mountains, rivers, dunes, mesas
+src/world/traits.ts        Life traits per species: seed radius, growth, life span, vigor, fire resistance
 src/world/ecology.ts       Succession model: soil, light, moisture feedback, climate drift, fires, plant lives
 src/world/tileBuilder.ts   Builds one terrain tile mesh + vegetation instances
 src/world/tile.worker.ts   Web Worker entry that runs tileBuilder off the main thread
@@ -179,6 +198,7 @@ src/render/atmosphere.ts   Shared uniforms + shader patch: fog, earth curvature
 src/render/sky.ts          Sky, sun/moon light, stars, environment (IBL) capture
 src/render/water.ts        Sea waves, river flow, water optics (Photon-based), seabed depth field
 src/render/treeGen.ts      Procedural plant generator (skeleton growth, foliage, bark)
+src/render/model.worker.ts Web Worker entry that runs treeGen off the main thread
 src/render/vegetation.ts   Draws the plants with GPU instancing (per-tree size, lean, leaf tint)
 src/render/impostors.ts    Low-poly distant tree impostors
 src/render/grass.ts        Instanced grass tufts and flowers near the camera
@@ -233,6 +253,10 @@ GitHub Actions**.
 
 ## Changelog
 
+- **v0.7** - Species traits: seed dispersal radius, growth, life span, vigor, fire resistance; species
+  spread from mother trees and burn edges. Performance, above all in young forests: about half
+  the triangles, plant models built in a worker (they froze the page for up to 0.3 s),
+  view culling and size limits per detail ring, far shadow maps redrawn less often.
 - **v0.6** - Time: vegetation grows, competes, burns and spreads over 3000 years, and biomes change
   with it (year slider, Grow button). Sapling / young / mature tree models. Softer, interlocking
   biome borders. Volcanoes: removed the zigzag "lightning" gullies; rivers, lakes and karst
