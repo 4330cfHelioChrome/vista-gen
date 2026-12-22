@@ -1,6 +1,7 @@
 import * as THREE from 'three';
 import { WorkerPool } from '../world/workerPool.ts';
-import { FLORA_MAX_TILE, type TileData } from '../world/tileBuilder.ts';
+import { FLORA_MAX_TILE, IMPOSTOR_MAX_TILE, type TileData } from '../world/tileBuilder.ts';
+import { START_YEAR } from '../world/ecology.ts';
 import type { Vegetation } from './vegetation.ts';
 import type { Grass } from './grass.ts';
 import type { Impostors } from './impostors.ts';
@@ -20,7 +21,10 @@ interface Tile {
   job: ReturnType<WorkerPool['submit']>['job'] | null;
   ready: boolean;
   wanted: boolean;
+  /** Vegetation update in progress (the tile stays visible meanwhile). */
+  regrow: Job | null;
 }
+type Job = ReturnType<WorkerPool['submit']>['job'];
 
 interface Want { key: string; x: number; z: number; size: number; dist: number }
 
@@ -55,7 +59,16 @@ export class Terrain {
   /** Up to here: lighter models without shadows; beyond: trunk + crown solids. */
   midRange = 420;
   private prefetchTimer = 0;
+  private regrowTimer = 0;
+  private refreshTimer = 0;
+  private grown = false;
+  /** Vegetation year; tiles are regrown in the background as it moves. */
+  year = START_YEAR;
   seed = 0;
+  /** Time is running: tiles may lag a few years behind. */
+  playing = false;
+  /** Years per second while playing. */
+  speed = 8;
   /** Meters. */
   viewDistance = 32000;
   /** Split factor: a tile splits when the camera is closer than size * splitK. */
@@ -120,14 +133,14 @@ export class Terrain {
       for (const w of want.values()) {
         let t = this.tiles.get(w.key);
         if (!t) {
-          t = { key: w.key, x: w.x, z: w.z, size: w.size, mesh: null, water: null, data: null, job: null, ready: false, wanted: true };
+          t = { key: w.key, x: w.x, z: w.z, size: w.size, mesh: null, water: null, data: null, job: null, ready: false, wanted: true, regrow: null };
           this.tiles.set(w.key, t);
           const cached = this.cache.get(w.key);
           if (cached) {
             this.cache.delete(w.key);
             this.onReady(t, cached);
           } else {
-            const sub = this.pool.submit({ seed: this.seed, x: w.x, z: w.z, size: w.size }, 0);
+            const sub = this.pool.submit({ seed: this.seed, x: w.x, z: w.z, size: w.size, year: this.year, ahead: this.ahead }, 0);
             t.job = sub.job;
             const tile = t;
             sub.promise.then((d) => this.onReady(tile, d));
@@ -148,7 +161,53 @@ export class Terrain {
     }
     this.prefetchTimer += dt;
     if (this.prefetchTimer > 0.5) { this.prefetchTimer = 0; this.prefetch(velocity); }
-    if (this.floraDirty) this.refreshInstances();
+    this.regrowTimer += dt;
+    if (this.regrowTimer > 0.1) { this.regrowTimer = 0; this.regrow(); }
+    // Vegetation updates are collected and uploaded a few times a second.
+    this.refreshTimer += dt;
+    if (this.floraDirty || (this.grown && this.refreshTimer > 0.35)) this.refreshInstances();
+  }
+
+  private get ahead(): number { return this.playing ? 25 * Math.max(1, this.speed / 8) : 10; }
+
+  /**
+   * Rebuild the vegetation of tiles whose year is out of date, nearest first. The terrain
+   * samples are sent back to the worker, so only the ecology is computed again. Between
+   * two rebuilds the vertex shader keeps the plants growing.
+   */
+  private regrow(): void {
+    const free = this.pool.size * 3 - this.pool.busy; // a short queue keeps the workers busy between frames
+    if (free <= 0) return;
+    const c = this.cam;
+    const due: { t: Tile; score: number }[] = [];
+    for (const t of this.tiles.values()) {
+      if (!t.wanted || !t.ready || t.regrow || !t.data) continue;
+      const lag = Math.abs(t.data.year - this.year);
+      const tol = (t.size <= 512 ? 20 : t.size <= 2048 ? 30 : 50) * Math.max(1, this.speed / 8);
+      // Exact once time stands still; otherwise wait until the change is visible.
+      if (lag === 0 || (this.playing && lag < tol)) continue;
+      const dist = Math.hypot(t.x + t.size / 2 - c.x, t.z + t.size / 2 - c.z);
+      due.push({ t, score: (lag / tol + 0.1) ** 2 / (1 + dist / 4000) });
+    }
+    due.sort((a, b) => b.score - a.score);
+    for (const { t } of due.slice(0, free)) {
+      const { promise, job } = this.pool.submit({ seed: this.seed, x: t.x, z: t.z, size: t.size, year: this.year, ahead: this.ahead, base: t.data!.base }, 500);
+      t.regrow = job;
+      promise.then((d) => {
+        t.regrow = null;
+        if (this.tiles.get(t.key) !== t || !t.mesh) return;
+        const g = t.mesh.geometry;
+        for (const [name, src] of [['ground', d.ground], ['rock', d.rock], ['params', d.params], ['groundPatch', d.patch], ['foliage', d.foliage]] as const) {
+          const a = g.getAttribute(name) as THREE.BufferAttribute;
+          a.array.set(src);
+          a.needsUpdate = true;
+        }
+        // Keep the arrays the geometry already uses; take the new plants.
+        Object.assign(t.data!, { year: d.year, base: d.base, flora: d.flora, impostors: d.impostors, grass: d.grass, flowers: d.flowers });
+        if (t.size <= IMPOSTOR_MAX_TILE) this.grown = true;
+      });
+    }
+    this.pool.pump();
   }
 
   /** While workers are idle, generate the tiles needed a few seconds ahead along the flight path. */
@@ -164,7 +223,7 @@ export class Terrain {
     for (const w of want) {
       this.prefetching.add(w.key);
       const seed = this.seed;
-      this.pool.submit({ seed, x: w.x, z: w.z, size: w.size }, 1000 + w.dist / w.size).promise.then((d) => {
+      this.pool.submit({ seed, x: w.x, z: w.z, size: w.size, year: this.year, ahead: this.ahead }, 1000 + w.dist / w.size).promise.then((d) => {
         this.prefetching.delete(w.key);
         if (seed !== this.seed) return;
         const t = this.tiles.get(w.key);
@@ -250,7 +309,7 @@ export class Terrain {
   }
 
   private refreshInstances(): void {
-    this.floraDirty = false;
+    this.floraDirty = false; this.grown = false; this.refreshTimer = 0;
     const vis = [...this.tiles.values()].filter((t) => t.mesh?.visible && t.data);
     const c = this.cam;
     const within = (t: Tile, r: number) => {
@@ -263,7 +322,7 @@ export class Terrain {
     const far = allFlora.filter((t) => !within(t, this.midRange));
     const grass = vis.filter((t) => (t.data!.grass.length || t.data!.flowers.length) && within(t, this.grassRange));
     const imp = vis.filter((t) => t.data!.impostors.length);
-    const key = (l: Tile[]) => l.map((t) => t.key).sort().join('|');
+    const key = (l: Tile[]) => l.map((t) => `${t.key}@${t.data!.year}`).sort().join('|');
     const kf = key(flora), km = key(mid), kr = key(far), kg = key(grass), ki = key(imp);
     if (kf !== this.keys.flora) { this.keys.flora = kf; this.r.vegetation.rebuild(flora.map((t) => t.data!.flora)); }
     if (km !== this.keys.mid) { this.keys.mid = km; this.r.midVegetation.rebuild(mid.map((t) => t.data!.flora)); }
@@ -278,6 +337,7 @@ export class Terrain {
 
   private dispose(t: Tile, keep: boolean): void {
     if (t.job) this.pool.cancel(t.job);
+    if (t.regrow) this.pool.cancel(t.regrow);
     if (t.mesh) { this.group.remove(t.mesh); t.mesh.geometry.dispose(); }
     if (t.water) { this.group.remove(t.water); t.water.geometry.dispose(); }
     if (keep && t.data) this.remember(t.key, t.data);
