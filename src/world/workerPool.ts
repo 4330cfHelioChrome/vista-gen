@@ -8,7 +8,9 @@ interface Job { id: number; req: TileRequest; priority: number; resolve: (d: Til
  */
 export class WorkerPool {
   private workers: Worker[] = [];
-  private idle: Worker[] = [];
+  private load = new Map<Worker, number>();
+  /** Jobs per worker at a time; more than one lets a worker build while others download. */
+  slots = 1;
   private queue: Job[] = [];
   private running = new Map<number, Job>();
   private nextId = 1;
@@ -19,12 +21,12 @@ export class WorkerPool {
       w.onmessage = (e: MessageEvent<{ id: number; data: TileData }>) => {
         const job = this.running.get(e.data.id);
         this.running.delete(e.data.id);
-        this.idle.push(w);
+        this.load.set(w, this.load.get(w)! - 1);
         if (job && !job.cancelled) job.resolve(e.data.data);
         this.pump();
       };
       this.workers.push(w);
-      this.idle.push(w);
+      this.load.set(w, 0);
     }
   }
 
@@ -46,12 +48,14 @@ export class WorkerPool {
 
   /** Re-sort and start as many jobs as there are idle workers. */
   pump(): void {
-    if (!this.idle.length) return;
     this.queue = this.queue.filter((j) => !j.cancelled);
     this.queue.sort((a, b) => a.priority - b.priority);
-    while (this.idle.length && this.queue.length) {
+    while (this.queue.length) {
+      let w = this.workers[0];
+      for (const o of this.workers) if (this.load.get(o)! < this.load.get(w)!) w = o;
+      if (this.load.get(w)! >= this.slots) return;
       const job = this.queue.shift()!;
-      const w = this.idle.pop()!;
+      this.load.set(w, this.load.get(w)! + 1);
       this.running.set(job.id, job);
       w.postMessage({ id: job.id, req: job.req });
     }
