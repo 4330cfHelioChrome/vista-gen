@@ -3,7 +3,7 @@ import { BIOMES, biomeWeights } from './biomes.ts';
 
 export const SEA_LEVEL = 0;
 /** Bump when generation changes, so cached tiles from older versions are not reused. */
-export const GENERATOR_VERSION = 6;
+export const GENERATOR_VERSION = 7;
 
 export interface Sample {
   /** Terrain height in meters (sea level = 0). */
@@ -13,6 +13,10 @@ export interface Sample {
   /** Temperature / moisture 0..1 (before altitude cooling). */
   t: number;
   m: number;
+  /** Variant noise 0..1 (picks between sub-biomes of one climate). */
+  v: number;
+  /** 0..1 river valley floor around the channel: damper, greener ground. */
+  valley: number;
   /** Blend weights per biome (normalized). */
   w: Float32Array;
   /** Index of the dominant biome. */
@@ -36,7 +40,7 @@ export interface Sample {
 
 export function makeSample(): Sample {
   return {
-    h: 0, water: -Infinity, t: 0, m: 0, w: new Float32Array(BIOMES.length), biome: 0,
+    h: 0, water: -Infinity, t: 0, m: 0, v: 0, valley: 0, w: new Float32Array(BIOMES.length), biome: 0,
     land: 0, river: 0, mountain: 0, karst: 0, volcano: 0, lake: 0, fx: 0, fz: 0,
   };
 }
@@ -105,7 +109,7 @@ export class World {
     const t = clamp(0.5 + this.temp.fbm(wx / 52000, wz / 52000, 3) * 1.25 + this.temp.at(x / 7000, z / 7000) * 0.04, 0, 1);
     const m = clamp(0.5 + this.moist.fbm(wx / 40000 + 9, wz / 40000 - 4, 3) * 1.25 + this.moist.at(x / 6000, z / 6000) * 0.04, 0, 1);
     const v = clamp(0.5 + this.variant.fbm(wx / 21000 - 17, wz / 21000 + 31, 3) * 1.2, 0, 1);
-    out.t = t; out.m = m;
+    out.t = t; out.m = m; out.v = v;
     out.biome = biomeWeights(t, m, v, out.w);
     let dunes = 0, mesa = 0, flatten = 0, hills = 0, ponds = 0;
     for (let i = 0; i < BIOMES.length; i++) {
@@ -158,9 +162,19 @@ export class World {
     }
     if (flatten > 0.01) h = lerp(h, Math.min(h, 3 + (h - 3) * 0.35), flatten * 0.6 * (1 - relief));
 
+    // Volcano influence first: karst towers, lakes and rivers stay off the cone.
+    const vc = worley(x / 26000, z / 26000, this.seed ^ 0xb01c, this.cell);
+    let volR = 0, volD = 0, volPeak = 0, offCone = 1;
+    if (hash2(vc.cx, vc.cz, this.seed ^ 0x99) < 0.06) {
+      volR = 0.16 + 0.08 * hash2(vc.cx, vc.cz, this.seed ^ 0x9a);
+      volD = vc.d + this.detail.fbm(x / 1800, z / 1800, 2) * 0.012;
+      volPeak = 1300 + 700 * hash2(vc.cx, vc.cz, this.seed ^ 0x9b);
+      offCone = 1 - smoothstep(-0.12, 0.12, 1 - volD / volR);
+    }
+
     // --- Karst towers (Ha Long Bay on coasts, buttes in dry land) ------------
     out.karst = 0;
-    const kr = smoothstep(0.5, 0.68, this.karstN.fbm(wx / 26000, wz / 26000, 3)) * smoothstep(-0.25, -0.05, c) * (1 - smoothstep(0.2, 0.5, relief));
+    const kr = smoothstep(0.5, 0.68, this.karstN.fbm(wx / 26000, wz / 26000, 3)) * smoothstep(-0.25, -0.05, c) * (1 - smoothstep(0.2, 0.5, relief)) * offCone;
     if (kr > 0.01) {
       const cl = worley(x / 260, z / 260, this.seed ^ 0x51ed, this.cell);
       const hc = hash2(cl.cx, cl.cz, this.seed ^ 0x77);
@@ -173,21 +187,18 @@ export class World {
 
     // --- Volcanoes (rare; may form volcanic islands) -------------------------
     out.volcano = 0;
-    const vc = worley(x / 26000, z / 26000, this.seed ^ 0xb01c, this.cell);
-    if (hash2(vc.cx, vc.cz, this.seed ^ 0x99) < 0.06) {
-      const R = 0.16 + 0.08 * hash2(vc.cx, vc.cz, this.seed ^ 0x9a);
-      const d = vc.d + this.detail.fbm(x / 1800, z / 1800, 2) * 0.012;
+    if (volR > 0) {
+      const d = volD, R = volR;
       if (d < R) {
         const k = 1 - d / R;
-        const peak = 1300 + 700 * hash2(vc.cx, vc.cz, this.seed ^ 0x9b);
+        const peak = volPeak;
         let cone = Math.pow(k, 1.7) * peak;
         const crater = 0.07;
         if (k > 1 - crater) cone -= Math.pow((k - (1 - crater)) / crater, 2) * 220;
-        // Gullies running down the flanks.
-        const ang = Math.atan2(z / 26000 - vc.pz, x / 26000 - vc.px);
-        // They fade out toward the summit, where all radial lines would meet in a star.
-        const gully = smoothstep(0.05, 0.3, k) * (1 - smoothstep(0.55, 0.85, k));
-        cone *= 1 - 0.05 * Math.pow(Math.abs(Math.sin(ang * 14 + this.detail.at(d * 40, 3) * 2)), 3) * gully;
+        // Lava lobes and eroded hollows: plain noise, no angular term. (Radial gullies bent
+        // by noise turned into zigzag "lightning" lines and met in a star at the summit.)
+        const flank = smoothstep(0.0, 0.3, k) * (1 - smoothstep(0.6, 0.9, k));
+        cone += peak * flank * (this.hill.fbm(x / 1100 + 31, z / 1100 - 17, 4) * 0.04 + this.smooth.fbm(x / 260, z / 260, 2) * 0.008);
         const base0 = Math.max(h, -60);
         const v = base0 + cone;
         const blend = smoothstep(0, 0.25, k);
@@ -200,7 +211,7 @@ export class World {
     out.water = -Infinity;
     out.lake = 0;
     const lk = this.lakeN.fbm(wx / 15000, wz / 15000, 3);
-    const lakeMask = smoothstep(0.42, 0.5, lk) * smoothstep(0.08, 0.25, c) * (1 - smoothstep(0.25, 0.45, relief)) * (1 - out.volcano);
+    const lakeMask = smoothstep(0.42, 0.5, lk) * smoothstep(0.08, 0.25, c) * (1 - smoothstep(0.25, 0.45, relief)) * offCone;
     if (lakeMask > 0.001) {
       const level = base + 6 + 30 * relief; // smooth (large scale) -> almost flat surface
       const depth = 4 + 30 * smoothstep(0.5, 0.65, lk);
@@ -212,12 +223,13 @@ export class World {
     }
 
     // --- Rivers: rarer, carving valleys through high ground -------------------
-    out.river = 0; out.fx = 0; out.fz = 0;
-    const region = smoothstep(-0.15, 0.15, this.riverRegion.fbm(wx / 45000, wz / 45000, 2));
+    out.river = 0; out.valley = 0; out.fx = 0; out.fz = 0;
+    const region = smoothstep(-0.15, 0.15, this.riverRegion.fbm(wx / 45000, wz / 45000, 2)) * offCone;
     if (region > 0.01 && c > -0.05) {
       const rs = this.riverValue(x, z, wx, wz);
       const rv = Math.abs(rs);
       const valley = (1 - smoothstep(0.0, 0.07, rv)) * region;
+      out.valley = valley;
       if (valley > 0.001) {
         const rawLevel = base + 8 + relief * 380;
         // The large-scale level can sit above the local ground (lowlands between hills):
