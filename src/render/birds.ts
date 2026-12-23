@@ -1,5 +1,8 @@
 import * as THREE from 'three';
+import { VOICES } from '../audio/calls.ts';
 import { patchMaterial } from './atmosphere.ts';
+import { Nests, type NestSite } from './nests.ts';
+import { treeSeat, type Seat, type Tree } from './perches.ts';
 import { BIRDS, chooseBird, type BirdLook, type BirdSpecies, type Habitat } from '../world/birdSpecies.ts';
 import { clamp, lerp, smoothstep } from '../world/noise.ts';
 
@@ -8,6 +11,13 @@ export interface BirdWorld {
   /** Height of the ground, or of the water on it. */
   surface(x: number, z: number): number;
   habitat(x: number, z: number): Habitat;
+  /** Water depth (m), 0 on land. */
+  depth(x: number, z: number): number;
+  /** Grown trees around a point; null = not known (yet). */
+  trees(x: number, z: number, r: number): Tree[] | null;
+  /** Vegetation year, and the clock of the wind shader. */
+  year(): number;
+  time(): number;
 }
 
 // ------------------------------------------------------------------ model
@@ -18,19 +28,41 @@ const WRIST = 0.45;
 /**
  * Low-poly bird, wingspan 1, flying towards +z. The `wing` attribute is the signed distance
  * from the shoulder along the wing (0 on the body): the vertex shader bends wings with it.
+ * `rest` / `restN` hold the same bird sitting: wings folded, neck and legs upright, body raised
+ * by `tilt` (rad). `userData.stand` is the height of the body over the feet.
  */
-export function birdGeometry(k: BirdLook): THREE.BufferGeometry {
-  const pos: number[] = [], col: number[] = [], wing: number[] = [];
+export function birdGeometry(k: BirdLook, tilt = 0.1): THREE.BufferGeometry {
+  const pos: number[] = [], col: number[] = [], wing: number[] = [], rest: number[] = [], legs: number[] = [];
   const c = new THREE.Color();
   type P = [number, number, number];
   const root = k.girth * 0.5; // shoulder
-  const tri = (a: P, b: P, d: P, hex: number, onWing = false) => {
+  const front = k.body * 0.25;
+  const lead = (s: number) => front + 0.03 * Math.sin(Math.min(1, s / WRIST) * Math.PI * 0.5) - k.sweep * Math.max(0, s - WRIST) / (1 - WRIST);
+  // The sitting bird.
+  const ct = Math.cos(tilt), sn = Math.sin(tilt);
+  const raise = ([x, y, z]: P): P => [x, y * ct + z * sn, z * ct - y * sn];
+  const sitBody = (p: P): P => {
+    const [x, y, z] = p, front = k.body * 0.3, n = k.neck ?? 0;
+    if (z <= front - k.body * 0.07) return raise(p);
+    const b = raise([0, 0, front]), end = front + n - (n ? k.girth * 0.42 : 0) + 1e-6;
+    if (n && z <= end) { const u = (z - front) / n; return [x, b[1] + u * n, b[2] - y + Math.sin(u * 3) * k.girth * 0.25]; }
+    return [x, b[1] + n * 0.98 + y + (n ? 0 : k.girth * 0.2), b[2] + z - front - n];
+  };
+  const sitWing = ([x, , z]: P): P => {
+    const s = Math.max(0, (Math.abs(x) - k.girth * 0.3) / (0.5 - k.girth * 0.3)), down = Math.max(0, lead(s) - z);
+    // The front edge lies along the flank, the rear feathers meet over the back.
+    const rise = Math.min(down * 0.65, k.girth * 1.15);
+    return raise([Math.sign(x) * (k.girth * (1.04 - 0.55 * s) - rise * 0.5), k.girth * (0.25 * s - 0.35) + rise, lead(0) - s * 0.42 - down * 0.12]);
+  };
+  const tri = (a: P, b: P, d: P, hex: number, onWing = false, sit: (p: P) => P = onWing ? sitWing : sitBody) => {
     c.setHex(hex);
+    for (const p of [a, b, d]) { rest.push(...sit(p)); legs.push(sit === sitWing || sit === sitBody ? 0 : 1); }
     for (const p of [a, b, d]) { pos.push(...p); col.push(c.r, c.g, c.b); wing.push(onWing ? Math.sign(p[0]) * Math.max(0, Math.abs(p[0]) - root) : 0); }
   };
 
   // Body, neck and head: six-sided rings from tail to beak.
   const L = k.body, g = k.girth, neck = k.neck ?? 0, z0 = -L * 0.5, z1 = L * 0.3;
+  const stand = g * 0.75 + (k.legs ?? g * 0.9);
   const hz = z1 + neck, hr = neck ? g * 0.42 : g * 0.62;
   const rings: [number, number, number, number, number][] = [ // z, y, radius, color above, below
     [z0, 0.0, g * 0.12, k.back, k.belly], [z0 + L * 0.2, 0, g * 0.6, k.back, k.belly], [z0 + L * 0.5, -g * 0.05, g, k.back, k.belly], [z1 - L * 0.08, 0, g * 0.8, k.back, k.belly],
@@ -54,12 +86,16 @@ export function birdGeometry(k: BirdLook): THREE.BufferGeometry {
   for (const s of [-1, 1]) {
     if (k.fork) sheet([0, 0, tz], [s * tw, 0, z0 - k.tail], [0, 0, z0 - k.tail * 0.35], tc, tc);
     else { sheet([0, 0, tz], [s * tw, 0, z0 - k.tail * 0.8], [0, 0, z0 - k.tail], tc, tc); }
-    if (k.legs) sheet([s * g * 0.3, -g * 0.3, z0 + L * 0.2], [s * g * 0.5, -g * 0.3, z0 + L * 0.2], [s * g * 0.35, -g * 0.2, z0 - k.legs], k.leg!, k.leg!);
+    // Legs trail behind long-legged birds in flight; others tuck them in.
+    const w = k.legs ? 0.008 : 0.012, x = s * g * 0.4, hip: P = [x, -g * 0.4, z0 + L * 0.35], end: P = k.legs ? [x, -g * 0.2, z0 - k.legs] : hip;
+    const leg = (a: P, b: P, d: P, A: P, B: P, D: P) => { for (const flip of [0, 1]) { const m = new Map<P, P>([[a, A], [b, B], [d, D]]); tri(a, flip ? d : b, flip ? b : d, k.leg ?? k.bill, false, (p) => m.get(p)!); } };
+    const a1: P = [x - w, hip[1], hip[2]], a2: P = [x + w, hip[1], hip[2]], e1: P = [...end], e2: P = [...end];
+    leg(a1, a2, e1, [x - w, -g * 0.3, 0], [x + w, -g * 0.3, 0], [x, -stand, 0]);
+    leg(a1, a2, e2, [x - w * 3, -stand, 0.02], [x + w * 3, -stand, 0.02], [x, -stand + 0.004, -0.015]);
   }
   // Wings: a strip of leading feathers and a strip of rear feathers.
-  const half = 0.5, front = z1 - L * 0.05;
+  const half = 0.5;
   const st = [0, 0.22, WRIST, 0.65, 0.82, k.fingers ? 0.84 : 1];
-  const lead = (s: number) => front + 0.03 * Math.sin(Math.min(1, s / WRIST) * Math.PI * 0.5) - k.sweep * Math.max(0, s - WRIST) / (1 - WRIST);
   const depth = (s: number) => k.chord * (s < WRIST ? 1 : lerp(1, k.tip, ((s - WRIST) / (1 - WRIST)) ** (k.fingers ? 1 : 1.4))) * (k.fingers || s < 1 ? 1 : 0.15);
   for (const side of [-1, 1]) {
     const p = (s: number, d: number): P => [side * lerp(root * 0.6, half, s), k.girth * 0.35, lead(s) - depth(s) * d];
@@ -83,7 +119,14 @@ export function birdGeometry(k: BirdLook): THREE.BufferGeometry {
   geo.setAttribute('position', new THREE.Float32BufferAttribute(pos, 3));
   geo.setAttribute('color', new THREE.Float32BufferAttribute(col, 3));
   geo.setAttribute('wing', new THREE.Float32BufferAttribute(wing, 1));
+  const sitting = new THREE.BufferGeometry();
+  sitting.setAttribute('position', new THREE.Float32BufferAttribute(rest, 3));
+  sitting.computeVertexNormals();
+  geo.setAttribute('rest', sitting.getAttribute('position'));
+  geo.setAttribute('restN', sitting.getAttribute('normal'));
   geo.computeVertexNormals();
+  geo.setAttribute('aLeg', new THREE.Float32BufferAttribute(legs, 1));
+  geo.userData = { stand };
   return geo;
 }
 
@@ -92,7 +135,10 @@ function birdMaterial(): THREE.MeshStandardMaterial {
     cacheKey: 'vg-birds',
     vertexHeader: /* glsl */ `
       attribute float wing;
-      attribute vec2 aFlap; // phase, strength (0 = gliding)
+      attribute vec3 rest;
+      attribute vec3 restN;
+      attribute float aLeg;
+      attribute vec3 aFlap; // phase, strength (0 = gliding), 1 = standing, 2 = sitting on its legs
       // Angle of the arm and of the hand; the hand follows a little later.
       vec2 vgWing() {
         float beat = sin(aFlap.x), late = sin(aFlap.x - 0.9);
@@ -103,14 +149,17 @@ function birdMaterial(): THREE.MeshStandardMaterial {
       if (wing != 0.0) {
         float a = (abs(wing) < ${(WRIST * 0.5).toFixed(3)} ? vgA.x : vgA.y) * sign(wing);
         objectNormal = vec3(objectNormal.x * cos(a) - objectNormal.y * sin(a), objectNormal.x * sin(a) + objectNormal.y * cos(a), objectNormal.z);
-      }`]],
+      }
+      objectNormal = normalize(mix(objectNormal, restN, min(aFlap.z, 1.0)) + vec3(0.0, 1e-4, 0.0));`]],
     vertexBegin: /* glsl */ `
       if (wing != 0.0) {
         float arm = min(abs(wing), ${(WRIST * 0.5).toFixed(3)}), hand = abs(wing) - arm;
         transformed.x += sign(wing) * (arm * (cos(vgA.x) - 1.0) + hand * (cos(vgA.y) - 1.0));
         transformed.y += arm * sin(vgA.x) + hand * sin(vgA.y);
       }
-      transformed.y -= 0.035 * aFlap.y * sin(aFlap.x); // the body rises on the down stroke`,
+      transformed.y -= 0.035 * aFlap.y * sin(aFlap.x); // the body rises on the down stroke
+      transformed = mix(transformed, rest, min(aFlap.z, 1.0));
+      if (aFlap.z > 1.0) transformed *= 1.0 - aLeg;`,
   });
 }
 
@@ -123,6 +172,8 @@ interface Bird {
   bank: number; pitch: number;
   phase: number; flap: number;
   ground: number; look: number;
+  /** Where it wants to sit, whether it does, how far the wings are folded, and time to the next look around / shift. */
+  seat: Seat | null; landed: boolean; fold: number; turn: number; shift: number;
 }
 interface Flock {
   id: number; s: BirdSpecies;
@@ -130,15 +181,26 @@ interface Flock {
   c: THREE.Vector3; dir: number; turn: number; height: number;
   ground: number; look: number; age: number; leaving: number;
   birds: Bird[];
+  /** Seconds until the group settles down or leaves again. */
+  rest: number; resting: boolean;
+  /** Seconds until the next call. */
+  call: number;
+  /** Parents at a nest stay there. */
+  site?: NestSite;
 }
 
 /** Groups on screen for a quality setting. */
 export const FLOCKS: Record<string, number> = { low: 5, medium: 9, high: 14 };
-const REACH = 1000;
+const REACH = 1000, NESTING = 4;
 
 export class Birds {
   readonly group = new THREE.Group();
   readonly material = birdMaterial();
+  readonly nests = new Nests();
+  /** Someone calls. */
+  onCall: (name: string, at: THREE.Vector3) => void = () => {};
+  /** Seats taken. */
+  private taken = new Map<string, Bird>();
   enabled = true;
   maxFlocks = FLOCKS.medium;
   readonly flocks: Flock[] = [];
@@ -154,33 +216,47 @@ export class Birds {
   private sc = new THREE.Vector3();
   private m4 = new THREE.Matrix4();
 
-  constructor(random: () => number = Math.random) { this.random = random; }
+  constructor(random: () => number = Math.random) {
+    this.random = random;
+    this.group.add(this.nests.group);
+    this.nests.onCall = (n, p) => this.onCall(n, p);
+  }
 
   get total(): number { return this.flocks.reduce((n, f) => n + f.birds.length, 0); }
   /** Kinds around the camera, for the info panel. */
   get names(): string { return [...new Set(this.flocks.map((f) => f.s.name))].join(', '); }
 
   /** Forget all birds (another world). The sky fills again at once. */
-  clear(): void { this.flocks.length = 0; this.tries = 0; this.wait = 0; this.draw(); }
+  clear(): void { this.flocks.length = 0; this.taken.clear(); this.tries = 0; this.wait = 0; this.nests.clear(); this.draw(); }
 
   /** `yaw`: where the camera looks (0 = -z, counterclockwise). */
   update(dt: number, cam: THREE.Vector3, velocity: THREE.Vector3, world: BirdWorld, night: number, yaw = 0): void {
-    if (!this.enabled) { if (this.flocks.length) this.clear(); return; }
+    if (!this.enabled) { if (this.flocks.length || this.nests.sites.size) this.clear(); return; }
     if (dt <= 0) return;
     this.cam.copy(cam);
     this.time += dt;
     this.wait -= dt;
-    if (this.wait <= 0 && this.flocks.length < this.maxFlocks) {
+    this.nests.update(dt, cam, world, night);
+    this.house(cam);
+    if (this.wait <= 0 && this.flocks.filter((f) => !f.site).length < this.maxFlocks) {
       // Quickly at first, then now and then.
       this.wait = this.tries++ < 25 ? 0.03 : 0.5;
       this.spawn(cam, velocity, world, yaw);
     }
     for (let i = this.flocks.length - 1; i >= 0; i--) {
       const f = this.flocks[i], owl = f.s.name === 'Owl';
-      if (owl ? night < 0.2 : night > 0.8) f.leaving += dt; // off to roost
+      const asleep = !owl && night > 0.8;
+      if (owl ? night < 0.2 : asleep && !f.resting && !f.site) f.leaving += dt; // off to roost
       const far = Math.hypot(f.c.x - cam.x, f.c.z - cam.z) > REACH || Math.abs(f.c.y - cam.y) > REACH;
-      if (far || f.leaving > 4) { this.flocks.splice(i, 1); continue; }
+      if (far || f.leaving > 4 || (f.site && !this.nests.sites.get(f.site.key))) { for (const b of f.birds) this.leave(b, false); this.flocks.splice(i, 1); continue; }
+      this.settle(f, dt, cam, world, asleep);
       this.move(f, dt, cam, world);
+      f.call -= dt;
+      if (f.call <= 0) {
+        const voice = VOICES[f.s.name];
+        f.call = voice.pause * (0.4 + 1.2 * this.random());
+        if (!asleep) this.onCall(f.s.name, f.birds[Math.floor(this.random() * f.birds.length)].p);
+      }
     }
     this.draw();
   }
@@ -202,15 +278,146 @@ export class Birds {
     }
     const f: Flock = {
       id, s, c: new THREE.Vector3(x, ground + height, z), dir: r() * Math.PI * 2, turn: 0, height,
-      ground, look: r() * 0.4, age: 0, leaving: 0, birds: [],
+      ground, look: r() * 0.4, age: 0, leaving: 0, birds: [], rest: 12 + 40 * r(), resting: false, call: VOICES[s.name].pause * r(),
     };
     const n = Math.round(lerp(s.group[0], s.group[1], r()));
     for (let k = 0; k < n; k++) {
-      const b: Bird = { p: new THREE.Vector3(), v: new THREE.Vector3(), a: r(), b: r(), slot: k, bank: 0, pitch: 0, phase: r() * 6.28, flap: 0.5, ground, look: r() * 0.5 };
-      this.goal(f, b, b.p);
-      b.v.set(Math.sin(f.dir), 0, Math.cos(f.dir)).multiplyScalar(s.speed);
+      f.birds.push(this.hatch(f, k));
+    }
+    this.flocks.push(f);
+    // Some are met sitting.
+    if (above < 160 && r() < 0.45 && this.findSeats(f, world)) this.sitDown(f);
+  }
+
+  private hatch(f: Flock, slot: number): Bird {
+    const r = this.random;
+    const b: Bird = { p: new THREE.Vector3(), v: new THREE.Vector3(), a: r(), b: r(), slot, bank: 0, pitch: 0, phase: r() * 6.28, flap: 0.5, ground: f.ground, look: r() * 0.5, seat: null, landed: false, fold: 0, turn: r() * 5, shift: 10 + 40 * r() };
+    this.goal(f, b, b.p);
+    b.v.set(Math.sin(f.dir), 0, Math.cos(f.dir)).multiplyScalar(f.s.speed);
+    return b;
+  }
+
+  /** Put birds straight onto their seats (they were there before the camera came). */
+  private sitDown(f: Flock): void {
+    for (const b of f.birds) {
+      if (!b.seat || !b.seat.at(b.p)) continue;
+      const a = this.random() * 6.28;
+      b.landed = true; b.fold = 1;
+      b.v.set(Math.sin(a), 0, Math.cos(a)).multiplyScalar(0.01);
+    }
+  }
+
+  // ---------------------------------------------------------------- sitting
+
+  /** How high the body is above its seat. */
+  private lift(f: Flock, b: Bird): number {
+    const size = this.size(f, b), g = f.s.look.girth;
+    return size * (b.seat?.nest ? g * 0.6 : b.seat?.float ? -g * 0.1 : this.stand(f.id));
+  }
+  private stand(id: number): number { return this.mesh(id, 1).geometry.userData.stand; }
+  /** Drawn wingspan. Farther birds are drawn larger, or they would vanish. */
+  private size(f: Flock, b: Bird): number { return f.s.span * f.s.zoom * (0.92 + 0.16 * b.b) * clamp(b.p.distanceTo(this.cam) / 110, 1, 2.2); }
+
+  private take(b: Bird, seat: Seat): void { this.leave(b, false); b.seat = seat; this.taken.set(seat.key, b); }
+  private leave(b: Bird, jump: boolean): void {
+    if (b.seat && this.taken.get(b.seat.key) === b) this.taken.delete(b.seat.key);
+    b.seat = null;
+    if (b.landed && jump) { const a = Math.atan2(b.v.x, b.v.z); b.v.set(Math.sin(a) * 5, 3.5, Math.cos(a) * 5); b.flap = 1; }
+    b.landed = false;
+  }
+
+  /** Look for seats around the group's center: tree tops, or open ground and water. False if there are none. */
+  private findSeats(f: Flock, w: BirdWorld): boolean {
+    const { s, c, birds } = f, r = this.random;
+    if (c.y - f.ground > 260) return false;
+    const seats: Seat[] = [];
+    if (s.rests === 'tree') {
+      const trees = w.trees(c.x, c.z, 70);
+      if (trees?.length) {
+        // One tree and its neighbors; large birds sit alone on a top.
+        const t0 = trees[Math.floor(r() * trees.length)];
+        const by = (t: Tree) => Math.hypot(t.m[12] - t0.m[12], t.m[14] - t0.m[14]);
+        trees.sort((a, b) => by(a) - by(b));
+        for (const t of trees) {
+          for (let i = 0; i < (s.span > 1.5 ? 1 : t.tops.length) && seats.length < birds.length; i++) {
+            const seat = treeSeat(t, i, w.year, w.time);
+            if (!this.taken.has(seat.key) && seat.at(this.target) && this.target.y - t.m[13] > 3) seats.push(seat);
+          }
+          if (seats.length >= birds.length) break;
+        }
+      } else if (s.flight !== 'soar' && s.name !== 'Raven') return false;
+    }
+    if (!seats.length) {
+      const legs = (s.look.legs ?? 0) * s.span * s.zoom * 0.8, gap = s.span * s.zoom * 0.75;
+      for (let tries = 0; tries < 8 && !seats.length; tries++) {
+        const a = r() * 6.28, d = 90 * Math.sqrt(r()), x = c.x + Math.sin(a) * d, z = c.z + Math.cos(a) * d;
+        if (this.landSeat(x, z, s, legs, w)) for (let i = 0; i < birds.length * 2 && seats.length < birds.length; i++) {
+          const q = i * 2.4 + a, e = gap * Math.sqrt(i) * (0.85 + 0.3 * r()), seat = this.landSeat(x + Math.cos(q) * e, z + Math.sin(q) * e, s, legs, w);
+          if (seat) seats.push(seat);
+        }
+      }
+    }
+    if (!seats.length) return false;
+    birds.forEach((b, i) => { if (seats[i]) this.take(b, seats[i]); });
+    f.resting = true;
+    f.rest = 18 + 45 * r();
+    return true;
+  }
+  private landSeat(x: number, z: number, s: BirdSpecies, legs: number, w: BirdWorld): Seat | null {
+    const depth = w.depth(x, z), y = w.surface(x, z), key = `${x.toFixed(1)},${z.toFixed(1)}`;
+    if (depth > legs) return s.swims ? { key, float: true, at: (o) => { o.set(x, y + Math.sin(w.time() * 1.4 + x) * 0.04, z); return true; } } : null;
+    if (y - depth < 0.3 && depth === 0) return null; // washed by waves
+    if (Math.abs(w.surface(x + 1.5, z) - y) + Math.abs(w.surface(x, z + 1.5) - y) > 1.6) return null;
+    return { key, at: (o) => { o.set(x, y - depth, z); return true; } };
+  }
+
+  private settle(f: Flock, dt: number, cam: THREE.Vector3, w: BirdWorld, asleep: boolean): void {
+    const r = this.random;
+    // Whoever is disturbed flies up, and takes the group along (parents only leave their own nest).
+    let alarm = false;
+    for (const b of f.birds) if (b.landed && b.p.distanceTo(cam) < (f.site ? 5 : 8 + f.s.span * 2)) { alarm = true; if (f.site) { this.leave(b, true); b.shift = 15; } }
+    if (f.site) {
+      const { nests } = f.site;
+      for (const b of f.birds) {
+        b.shift -= dt;
+        if (b.shift > 0 || (asleep && b.landed)) continue;
+        b.shift = 20 + 35 * r();
+        if (b.seat) this.leave(b, true);
+        else { const n = nests[b.slot % nests.length]; if (!this.taken.has(n.seat.key)) this.take(b, n.seat); else b.shift = 4; }
+      }
+      return;
+    }
+    f.rest -= dt;
+    if (alarm) { f.rest = 0; asleep = false; }
+    if (f.rest > 0 || asleep) return;
+    if (f.resting) {
+      f.resting = false;
+      f.rest = 25 + 50 * r();
+      for (const b of f.birds) this.leave(b, true);
+    } else if (!this.findSeats(f, w)) f.rest = 6 + 6 * r();
+  }
+
+  /** Parents for the nearest nests. */
+  private house(cam: THREE.Vector3): void {
+    if (this.flocks.filter((f) => f.site).length >= NESTING) return;
+    let best: NestSite | null = null, d0 = 280;
+    for (const s of this.nests.sites.values()) {
+      if (!s) continue;
+      const d = Math.hypot(s.x - cam.x, s.z - cam.z);
+      if (d < d0 && !this.flocks.some((f) => f.site === s)) { d0 = d; best = s; }
+    }
+    if (!best) return;
+    const s = BIRDS[best.id], r = this.random, f: Flock = {
+      id: best.id, s, c: new THREE.Vector3(best.x, best.y + 14, best.z), dir: r() * 6.28, turn: 0, height: 14, ground: best.y, look: 0, age: 0, leaving: 0,
+      birds: [], rest: 0, resting: false, call: VOICES[s.name].pause * r(), site: best,
+    };
+    const n = best.nests.length;
+    for (let k = 0; k < (n === 1 ? 2 : Math.ceil(n * 1.4)); k++) {
+      const b = this.hatch(f, k);
+      if (k < n && !this.taken.has(best.nests[k].seat.key)) this.take(b, best.nests[k].seat);
       f.birds.push(b);
     }
+    this.sitDown(f);
     this.flocks.push(f);
   }
 
@@ -258,8 +465,14 @@ export class Birds {
   }
 
   private move(f: Flock, dt: number, cam: THREE.Vector3, world: BirdWorld): void {
-    const { s } = f, r = this.random, water = s.flight === 'gull' || s.flight === 'skim' || s.name === 'Tern';
     f.age += dt;
+    if (!f.resting && !f.site) this.wander(f, dt, cam, world);
+    this.steer(f, dt, cam, world);
+  }
+
+  /** Move the group's center. */
+  private wander(f: Flock, dt: number, cam: THREE.Vector3, world: BirdWorld): void {
+    const { s } = f, r = this.random, water = s.flight === 'gull' || s.flight === 'skim' || s.name === 'Tern';
     // The group's center wanders; coastal birds turn back when the shore is behind them.
     const pace = s.speed * ({ soar: 0.12, gull: 0.15, skim: 0.85, vee: 0.95, swarm: 0.45, dart: 0.2, roam: 0.75 })[s.flight];
     f.turn += ((r() - 0.5) * (s.flight === 'vee' ? 0.05 : 0.5) - f.turn * 0.4) * dt;
@@ -281,9 +494,42 @@ export class Birds {
     f.dir += f.turn * dt;
     f.c.x += Math.sin(f.dir) * pace * dt; f.c.z += Math.cos(f.dir) * pace * dt;
     f.c.y += (f.ground + f.height - f.c.y) * Math.min(1, dt * 0.6);
+  }
 
+  /** Move the birds. */
+  private steer(f: Flock, dt: number, cam: THREE.Vector3, world: BirdWorld): void {
+    const { s } = f, r = this.random;
     const g = this.target, least = Math.min(s.height[0] * 0.6, 10) * (s.flight === 'skim' ? 0.6 : 1);
     for (const b of f.birds) {
+      if (b.seat && !b.seat.at(g)) this.leave(b, true); // the tree fell
+      b.fold += ((b.landed ? 1 : 0) - b.fold) * Math.min(1, dt * (b.landed ? 5 : 9));
+      if (b.seat) {
+        g.y += this.lift(f, b);
+        const d = g.distanceTo(b.p);
+        if (b.landed || d < 0.4 + b.v.length() * dt) {
+          b.p.copy(g);
+          let a = Math.atan2(b.v.x, b.v.z);
+          b.turn -= dt;
+          if (!b.landed) { b.landed = true; b.turn = 2 + 4 * r(); }
+          else if (b.turn <= 0) { a += (r() - 0.5) * 2.4; b.turn = 1.5 + 7 * r() * Math.max(0.4, s.span); }
+          b.v.set(Math.sin(a), 0, Math.cos(a)).multiplyScalar(0.01);
+          b.bank *= 1 - Math.min(1, dt * 6); b.pitch = 0; b.flap *= 1 - Math.min(1, dt * 6);
+          continue;
+        }
+        // Come in from slightly above, slowing down with beating wings.
+        const speed = clamp(d * 0.9, 2.2, s.speed);
+        g.y += Math.min(d * 0.12, 5);
+        g.sub(b.p).setLength(speed);
+        const h = Math.atan2(b.v.x, b.v.z);
+        b.v.lerp(g, 1 - Math.exp(-dt * 3.2));
+        b.p.addScaledVector(b.v, dt);
+        const dh = Math.atan2(b.v.x, b.v.z) - h;
+        b.bank += (clamp((Math.atan2(Math.sin(dh), Math.cos(dh)) / Math.max(dt, 1e-3)) * 0.5, -0.7, 0.7) - b.bank) * Math.min(1, dt * 4);
+        b.pitch = d < 12 ? 0.35 * (1 - d / 12) : Math.asin(clamp(b.v.y / Math.max(b.v.length(), 1e-3), -0.6, 0.6));
+        b.flap += ((d < 16 ? 1 : 0.3) - b.flap) * Math.min(1, dt * 4);
+        b.phase = (b.phase + dt * s.beat * Math.PI * 2) % (Math.PI * 200);
+        continue;
+      }
       this.goal(f, b, g);
       b.look -= dt;
       if (b.look <= 0) { b.look = 0.35 + 0.2 * b.a; b.ground = world.surface(b.p.x + b.v.x * 0.8, b.p.z + b.v.z * 0.8); }
@@ -323,8 +569,8 @@ export class Birds {
     const cap = Math.max(16, THREE.MathUtils.ceilPowerOfTwo(need));
     // A fresh geometry too: three.js remembers the instance limit per geometry.
     if (m) { this.group.remove(m); m.geometry.dispose(); m.dispose(); }
-    const geo = birdGeometry(BIRDS[id].look);
-    geo.setAttribute('aFlap', new THREE.InstancedBufferAttribute(new Float32Array(cap * 2), 2).setUsage(THREE.DynamicDrawUsage));
+    const geo = birdGeometry(BIRDS[id].look, BIRDS[id].name === 'Owl' ? 1.1 : BIRDS[id].rests === 'tree' ? 0.7 : 0.08);
+    geo.setAttribute('aFlap', new THREE.InstancedBufferAttribute(new Float32Array(cap * 3), 3).setUsage(THREE.DynamicDrawUsage));
     m = new THREE.InstancedMesh(geo, this.material, cap);
     m.instanceMatrix.setUsage(THREE.DynamicDrawUsage);
     m.frustumCulled = false;
@@ -338,13 +584,12 @@ export class Birds {
     for (const f of this.flocks) counts[f.id] += f.birds.length;
     for (const f of this.flocks) {
       const m = this.mesh(f.id, counts[f.id]), flap = m.geometry.getAttribute('aFlap') as THREE.InstancedBufferAttribute;
-      const size = f.s.span * f.s.zoom * smoothstep(0, 1.5, f.age) * (1 - smoothstep(1, 4, f.leaving));
+      const shown = smoothstep(0, 1.5, f.age) * (1 - smoothstep(1, 4, f.leaving));
       for (const b of f.birds) {
         const i = fill[f.id]++;
         this.q.setFromEuler(this.e.set(-b.pitch * 0.8, Math.atan2(b.v.x, b.v.z), -b.bank));
-        m.setMatrixAt(i, this.m4.compose(b.p, this.q, this.sc.setScalar(size * (0.92 + 0.16 * b.b) * clamp(b.p.distanceTo(this.cam) / 110, 1, 2.2))));
-        // (Farther birds are drawn larger, or they would vanish.)
-        flap.setXY(i, b.phase, b.flap);
+        m.setMatrixAt(i, this.m4.compose(b.p, this.q, this.sc.setScalar(this.size(f, b) * shown)));
+        flap.setXYZ(i, b.phase, b.flap, b.fold * (b.seat?.float || b.seat?.nest ? 2 : 1));
       }
     }
     this.meshes.forEach((m, id) => {
