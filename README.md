@@ -375,7 +375,7 @@ GitHub Actions**.
 
 ## Changelog
 
-- **v0.13** - Optimization: adaptive resolution, reversed depth buffer, baked shader noise, one shadow map per frame, half the ground memory, about 15 % faster tile building. In a software renderer (no GPU at hand) frames took 35-55 % less time in seven test scenes; the look is unchanged.
+- **v0.13** - Optimization: adaptive resolution, reversed depth buffer, baked shader noise, one shadow map per frame, half the ground memory, about 15 % faster tile building. In a software renderer (no GPU at hand) frames took roughly 40-55 % less time in eight test scenes; the look is unchanged.
 - **v0.12** - Trees and landforms studied from Still Life: 16 more plants, umbrella crowns, buttresses, lianas and snags; 22 more biomes (85); bedrock bands, playas, painted hills, river bluffs, flooded land; regional rock colors. Fixed: streaks and blocks on the ground far from the origin.
 - **v0.11** - 50 more kinds of animals (87 in all), with new bodies (running birds, turtles, sharks, tortoises), coats and voices; more herds at a time.
 - **v0.10** - Wildlife: 37 kinds of animals by habitat and continent; bird and animal calls (synthesized); birds perch on trees, rest and nest.
