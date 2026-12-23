@@ -70,6 +70,14 @@ function depthMaterial(): THREE.MeshDepthMaterial {
   return depth;
 }
 
+/** Give up a mesh without deleting the buffers of its model, which other meshes still use. */
+function release(m: THREE.InstancedMesh): void {
+  for (const name of Object.keys(m.geometry.attributes)) if (name !== 'aLife') m.geometry.deleteAttribute(name);
+  m.geometry.setIndex(null);
+  m.geometry.dispose();
+  m.dispose();
+}
+
 const lifeOf = (m: THREE.InstancedMesh) => m.geometry.getAttribute('aLife') as THREE.InstancedBufferAttribute;
 
 /**
@@ -148,7 +156,7 @@ export class Vegetation {
     const sp = Math.floor(key / MODELS), v = key % MODELS, young = stageOf(v) > 0;
     const src = model(sp, v, Math.min(2, this.ring + (young ? 1 : 0)));
     if (!src) return null;
-    if (m) { this.group.remove(m); m.dispose(); m.geometry.dispose(); }
+    if (m) { this.group.remove(m); release(m); }
     const cap = THREE.MathUtils.ceilPowerOfTwo(Math.max(need, 16));
     // The model's buffers are shared; only the per-plant life data belongs to this mesh.
     const geo = new THREE.BufferGeometry();
@@ -158,7 +166,21 @@ export class Vegetation {
     m = new THREE.InstancedMesh(geo, this.material, cap);
     // Saplings and low plants barely shade the ground, but would be drawn into every cascade.
     m.castShadow = this.castShadow && stageOf(v) < 2 && SPECIES[sp].height >= 2;
-    if (m.castShadow) m.customDepthMaterial = depthMaterial();
+    if (m.castShadow) {
+      m.customDepthMaterial = depthMaterial();
+      // Outer cascades start beyond most near trees: draw only the instances that can reach them.
+      const mesh = m;
+      let all = 0;
+      mesh.onBeforeShadow = (_r, _o, _c, shadowCamera) => {
+        all = mesh.count;
+        const from = (shadowCamera.userData.from as number | undefined) ?? 0;
+        if (!from) return;
+        let n = 0;
+        for (const [tile, end] of this.ends.get(key) ?? []) if (this.reach[tile] >= from) n = end;
+        mesh.count = Math.min(all, n);
+      };
+      mesh.onAfterShadow = () => { mesh.count = all; };
+    }
     m.receiveShadow = true;
     m.frustumCulled = false; // instances span many tiles
     m.instanceColor = new THREE.InstancedBufferAttribute(new Float32Array(cap * 3), 3);
@@ -166,6 +188,11 @@ export class Vegetation {
     this.group.add(m);
     return m;
   }
+
+  /** Per mesh: [index of a tile in the list last drawn, instances up to and including that tile]. */
+  private ends = new Map<number, [number, number][]>();
+  /** How far from the camera the shadows of each tile in that list can fall. Farthest first saves the most. */
+  reach: number[] = [];
 
   /** Fill the instances from the tiles' plant lists: one block copy per run of equal models. */
   rebuild(tiles: Flora[]): void {
@@ -187,7 +214,8 @@ export class Vegetation {
     this.waiting = -1;
     for (const [k, n] of counts) if (!this.mesh(k, n)) this.waiting = ready;
     const fill = new Map<number, number>();
-    for (const { runs, matrix, tint, life } of tiles) {
+    this.ends.clear();
+    tiles.forEach(({ runs, matrix, tint, life }, ti) => {
       for (let i = 0; i < runs.length; i += RUN) {
         const a = runs[i + 1], n = runs[i + C];
         if (!n || !this.accept(Math.floor(runs[i] / MODELS))) continue;
@@ -197,8 +225,12 @@ export class Vegetation {
         mesh.instanceColor!.array.set(tint.subarray(a * 3, (a + n) * 3), at * 3);
         lifeOf(mesh).array.set(life.subarray(a * 4, (a + n) * 4), at * 4);
         fill.set(k, at + n);
+        if (this.castShadow) {
+          const e = this.ends.get(k);
+          if (e) e.push([ti, at + n]); else this.ends.set(k, [[ti, at + n]]);
+        }
       }
-    }
+    });
     for (const [k, m] of this.meshes) {
       m.count = fill.get(k) ?? 0;
       m.visible = m.count > 0;
