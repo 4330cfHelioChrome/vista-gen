@@ -1,7 +1,7 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import * as THREE from 'three';
-import { ANIMALS, chooseAnimal, regionOf } from '../src/world/animalSpecies.ts';
+import { ANIMALS, SWIMS, chooseAnimal, regionOf } from '../src/world/animalSpecies.ts';
 import { BIRDS, type Habitat } from '../src/world/birdSpecies.ts';
 import { VOICES, renderCall } from '../src/audio/calls.ts';
 import { animalGeometry } from '../src/render/animalModel.ts';
@@ -29,11 +29,31 @@ test('animals live where they belong', () => {
   assert.ok(census({ t: 0.12, m: 0.45, trees: 0.2 }).has('Reindeer'));
   assert.ok(census({ mountain: 1, t: 0.4 }).has('Ibex'));
   assert.ok(census({ sea: 1, trees: 0 }).has('Dolphin') && census({ sea: 1, trees: 0 }).has('Humpback whale'));
-  assert.deepEqual([...census({ sea: 1, trees: 0 })].filter((n) => !['leap', 'breach'].includes(ANIMALS.find((a) => a.name === n)!.gait)), []);
+  assert.deepEqual([...census({ sea: 1, trees: 0 })].filter((n) => !SWIMS.has(ANIMALS.find((a) => a.name === n)!.gait)), []);
   assert.ok(census({ t: 0.95, m: 0.05, trees: 0 }).has('Camel'));
   assert.equal(census({ life: 0 }).size, 0);
   // Every biome of the climate table feeds someone.
   for (const [t, m] of [[0.05, 0.1], [0.15, 0.72], [0.28, 0.48], [0.4, 0.15], [0.53, 0.68], [0.56, 0.3], [0.72, 0.9], [0.92, 0.85], [0.74, 0.3]]) assert.ok(census({ t, m, trees: m > 0.5 ? 0.9 : 0.1 }).size > 0, `${t} ${m}`);
+});
+
+test('new animals keep to their homes', () => {
+  assert.equal(new Set(ANIMALS.map((a) => a.name)).size, ANIMALS.length);
+  const homes: [string, Partial<Habitat>, [number, number]][] = [
+    ['Giant panda', { t: 0.55, m: 0.8, trees: 0.9, mountain: 0.5 }, [31, 103]], ['Emu', { t: 0.8, m: 0.15, trees: 0.1 }, [-25, 131]], ['Ostrich', { t: 0.86, m: 0.3, trees: 0.1 }, [-2.4, 34.8]],
+    ['Kiwi', { t: 0.5, m: 0.7, trees: 0.9, night: 1 }, [-44, 169]], ['Gorilla', { t: 0.8, m: 0.8, trees: 0.9 }, [-1.5, 29.5]], ['Yak', { t: 0.15, m: 0.3, trees: 0, mountain: 1 }, [32, 88]],
+    ['Water deer', { t: 0.55, m: 0.6, trees: 0.5 }, [37.5, 127]], ['Rhea', { t: 0.6, m: 0.35, trees: 0.1 }, [-36, -65]], ['Walrus', { t: 0.08, m: 0.4, trees: 0, coast: 1 }, [78, 16]], ['Narwhal', { t: 0.04, sea: 1, trees: 0 }, [75, -60]]];
+  for (const [name, h, at] of homes) {
+    assert.ok(census(h, at).has(name), name);
+    const far: [number, number] = at[0] > 0 ? [-25, 131] : [47, 9];
+    assert.ok(!census(h, far).has(name), `${name} away from home`);
+  }
+  const borneo = census({ t: 0.64, m: 0.74 }, [1, 114]);
+  assert.ok(borneo.has('Orangutan') && !borneo.has('Red fox') && !borneo.has('Roe deer'));
+  assert.ok(!census({ t: 0.17, m: 0.74, mountain: 1 }, [-1.5, 29.5]).has('Ibex'));
+  // Nobody is left without a home in generated worlds.
+  const seen = new Set<string>();
+  for (let t = 0.03; t < 1; t += 0.06) for (let m = 0.03; m < 1; m += 0.08) for (const trees of [0.05, 0.9]) for (const h of [{}, { mountain: 1 }, { lake: 1 }, { coast: 1 }, { sea: 1 }, { night: 1 }]) for (const n of census({ t, m, trees, ...h })) seen.add(n);
+  assert.deepEqual(ANIMALS.map((a) => a.name).filter((n) => !seen.has(n)), []);
 });
 
 test('models stand on the ground with their real size', () => {
@@ -41,7 +61,7 @@ test('models stand on the ground with their real size', () => {
     const g = animalGeometry(s.look); g.computeBoundingBox();
     const b = g.boundingBox!, a = g.getAttribute('position');
     assert.ok(![...a.array, ...g.getAttribute('normal').array].some(Number.isNaN), s.name);
-    if (s.look.plan !== 'fish') assert.ok(b.min.y > -0.08 && b.min.y < 0.06, `${s.name} ${b.min.y}`);
+    if (!SWIMS.has(s.gait)) assert.ok(b.min.y > -0.08 && b.min.y < 0.06, `${s.name} ${b.min.y}`);
     if (s.look.plan === 'quad') assert.ok(b.max.y > s.look.h * 0.95, s.name);
     assert.ok(Math.abs(b.max.x + b.min.x) < 0.02, `${s.name} symmetric`);
     assert.ok(g.index!.count / 3 < 3000, `${s.name} ${g.index!.count / 3}`);
