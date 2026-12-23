@@ -339,26 +339,30 @@ export const BIOME_SIGMA = 0.1;
 /** How strongly the variant axis separates biomes compared with temperature / moisture. */
 const VARIANT_WEIGHT = 0.55;
 const BT = Float64Array.from(BIOMES, (b) => b.t), BM = Float64Array.from(BIOMES, (b) => b.m), BV = Float64Array.from(BIOMES, (b) => b.v ?? 0.5);
+const E = new Float64Array(BIOMES.length);
 
 /**
  * Fill `out` with normalized blend weights for a climate point. Returns index of the dominant biome.
  * `soft` gives the wider transition zones used for plants and colors; terrain shape uses the sharper one.
  */
 export function biomeWeights(t: number, m: number, v: number, out: Float32Array, soft = false): number {
-  let sum = 0, best = 0, bestW = -1;
-  const inv = 1 / (2 * BIOME_SIGMA * BIOME_SIGMA);
-  for (let i = 0; i < BIOMES.length; i++) {
+  const n = BT.length;
+  let best = 0, least = Infinity;
+  for (let i = 0; i < n; i++) {
     const dt = t - BT[i], dm = m - BM[i], dv = (v - BV[i]) * VARIANT_WEIGHT;
-    const e = (dt * dt + dm * dm + dv * dv) * inv;
-    const w = (e < 16 ? Math.exp(-e) : 0) + 1e-7; // most biomes are far away in climate
-    out[i] = w;
-    sum += w;
-    if (w > bestW) { bestW = w; best = i; }
+    const e = dt * dt + dm * dm + dv * dv;
+    E[i] = e;
+    if (e < least) { least = e; best = i; }
   }
-  // Sharpen so biomes keep a recognizable core, then normalize.
-  let sum2 = 0;
-  for (let i = 0; i < BIOMES.length; i++) { const w = out[i] / sum; out[i] = soft ? w * w : w * w * w; sum2 += out[i]; }
-  for (let i = 0; i < BIOMES.length; i++) out[i] /= sum2;
+  // Gaussian falloff, sharpened (squared or cubed) so biomes keep a recognizable core, then
+  // normalized. Measured from the nearest biome: all those too far behind it to matter need no exp().
+  const k = (soft ? -2 : -3) / (2 * BIOME_SIGMA * BIOME_SIGMA), far = least - 18 / k;
+  let sum = 0;
+  for (let i = 0; i < n; i++) {
+    const e = E[i];
+    if (e < far) { const w = Math.exp((e - least) * k); out[i] = w; sum += w; } else out[i] = 0;
+  }
+  for (let i = 0; i < n; i++) if (out[i] > 0) out[i] /= sum;
   return best;
 }
 
