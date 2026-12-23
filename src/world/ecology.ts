@@ -98,7 +98,7 @@ export class Ecology {
       if (h > chance) continue;
       const r = 0.2 + 0.25 * hash2(cx, cz, s + 1), j = 0.95 - 2 * r;
       const dx = gx - cx - 0.5 - (hash2(cx, cz, s + 2) - 0.5) * j, dz = gz - cz - 0.5 - (hash2(cx, cz, s + 3) - 0.5) * j;
-      const d = Math.hypot(dx, dz) / r;
+      const d = Math.sqrt(dx * dx + dz * dz) / r;
       const sev = (1 - smoothstep(0.5, 1, d)) * smoothstep(0, 0.05, chance - h);
       if (sev < 0.02) continue;
       out.fireYear[k] = (p + 0.1 + 0.8 * hash2(cx, cz, s + 4)) * FIRE_PERIOD;
