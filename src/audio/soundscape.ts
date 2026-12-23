@@ -1,4 +1,5 @@
 import { VOICES, renderCall } from './calls.ts';
+import { renderHail, renderNoise, renderThunder } from './weatherSounds.ts';
 
 interface Vec { x: number; y: number; z: number }
 
@@ -16,6 +17,8 @@ export class Soundscape {
   private takes = new Map<string, AudioBuffer>();
   private playing = 0;
   private level = 0.6;
+  /** Endless weather sounds: loudness and tone of each. */
+  private loops: { gain: GainNode; tone: BiquadFilterNode }[] = [];
   private ears: Vec = { x: 0, y: 0, z: 0 };
   /** Calls started so far (for tests). */
   played = 0;
@@ -42,7 +45,48 @@ export class Soundscape {
     const wet = c.createGain();
     wet.gain.value = 0.22;
     this.echo.connect(wet).connect(this.master);
+    // Rain (hiss), rain (deep, for downpours), wind, hail.
+    const noise = c.createBuffer(1, RATE * 5, RATE), knocks = c.createBuffer(1, RATE * 4, RATE);
+    noise.getChannelData(0).set(renderNoise(RATE, 5, Math.random));
+    knocks.getChannelData(0).set(renderHail(RATE, 4, Math.random));
+    this.loops = ([[noise, 'highpass', 1800, 0.3], [noise, 'lowpass', 900, 0.3], [noise, 'bandpass', 300, 0.9], [knocks, 'highpass', 500, 0.3]] as const).map(([buf, type, f, q], i) => {
+      const src = c.createBufferSource(), tone = c.createBiquadFilter(), gain = c.createGain();
+      src.buffer = buf; src.loop = true;
+      tone.type = type; tone.frequency.value = f; tone.Q.value = q;
+      gain.gain.value = 0;
+      src.connect(tone).connect(gain).connect(this.master);
+      src.start(0, i * 1.1);
+      return { gain, tone };
+    });
     if (this.level === 0) c.suspend(); else c.resume();
+  }
+
+  /** Loudness (0..1) of rain, hail and wind around the camera. Call often: gusts come from here. */
+  weather(rain: number, hail: number, wind: number, time: number): void {
+    const c = this.ctx;
+    if (!c || !this.loops.length) return;
+    const gust = 0.65 + 0.35 * Math.sin(time * 0.7) * Math.sin(time * 0.23 + 1);
+    const [hiss, deep, air, ice] = this.loops, t = c.currentTime;
+    hiss.gain.gain.setTargetAtTime(0.055 * Math.sqrt(rain), t, 0.3);
+    deep.gain.gain.setTargetAtTime(0.11 * rain * rain, t, 0.3);
+    air.gain.gain.setTargetAtTime(0.3 * wind * wind * gust, t, 0.6);
+    air.tone.frequency.setTargetAtTime(180 + 420 * wind * gust, t, 0.8);
+    ice.gain.gain.setTargetAtTime(0.35 * hail, t, 0.3);
+  }
+
+  /** Thunder of a strike `distance` meters away, heard after the light. */
+  thunder(distance: number): void {
+    const c = this.ctx;
+    if (!c || c.state !== 'running') return;
+    const data = renderThunder(16000, distance, Math.random), buf = c.createBuffer(1, data.length, 16000);
+    buf.getChannelData(0).set(data);
+    const src = c.createBufferSource(), vol = c.createGain();
+    src.buffer = buf;
+    vol.gain.value = Math.min(0.95, 0.25 + 900 / (distance + 500));
+    src.connect(vol).connect(this.master);
+    src.onended = () => vol.disconnect();
+    src.start(c.currentTime + distance / 343);
+    this.played++;
   }
 
   get volume(): number { return this.level; }
