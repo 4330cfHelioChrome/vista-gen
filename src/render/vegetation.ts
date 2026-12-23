@@ -116,16 +116,17 @@ export class Vegetation {
     const material = new THREE.MeshStandardMaterial({ vertexColors: true, roughness: 0.95, metalness: 0, side: THREE.DoubleSide });
     return patchMaterial(material, {
       cacheKey: 'vg-flora',
+      weathered: 0.85,
       vertexHeader: /* glsl */ `attribute float aLeaf; attribute vec4 aLife;`,
       vertexBegin: /* glsl */ `
         #ifdef USE_INSTANCING
           ${GROW}
           // Wind: the whole plant sways from its base; leaves also flutter.
           float vgPh = instanceMatrix[3].x * 0.05 + instanceMatrix[3].z * 0.07;
-          float vgSway = max(transformed.y - 1.0, 0.0) * 0.008;
+          float vgSway = max(transformed.y - 1.0, 0.0) * 0.008 * uWind;
           transformed.x += sin(uTime * 1.3 + vgPh) * vgSway;
           transformed.z += cos(uTime * 1.07 + vgPh * 1.3) * vgSway * 0.7;
-          transformed += normal * aLeaf * sin(uTime * 3.1 + dot(transformed, vec3(1.7, 0.9, 1.3)) + vgPh) * 0.03;
+          transformed += normal * aLeaf * sin(uTime * 3.1 + dot(transformed, vec3(1.7, 0.9, 1.3)) + vgPh) * 0.03 * min(uWind, 2.5);
         #endif`,
       fragmentReplace: [
         // Leaves and bark are matte: weaken the sky reflection that turns crowns pale at grazing angles.
