@@ -59,6 +59,7 @@ export class Impostors {
   constructor() {
     this.material = patchMaterial(new THREE.MeshStandardMaterial({ vertexColors: true, roughness: 0.95, flatShading: true }), {
       cacheKey: 'vg-impostor',
+      weathered: 0.8,
     });
     for (let t = 0; t < this.geos.length; t++) this.meshes.push(this.make(t, 1024));
   }
