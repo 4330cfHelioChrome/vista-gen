@@ -24,6 +24,8 @@ test('animals live where they belong', () => {
   for (const n of ['Elephant', 'Giraffe', 'Zebra', 'Lion']) assert.ok(census(savanna).has(n), n);
   assert.ok(!census(savanna).has('Reindeer'));
   assert.ok(!census(savanna, [-25, 131]).has('Giraffe') && census(savanna, [-25, 131]).has('Kangaroo'));
+  const highPlains = census({ t: 0.72, m: 0.37, trees: 0.1 }, [-2.4, 34.85]);
+  assert.ok(highPlains.has('Lion') && highPlains.has('Zebra') && !highPlains.has('Wild boar'));
   assert.ok(census({ t: 0.12, m: 0.45, trees: 0.2 }).has('Reindeer'));
   assert.ok(census({ mountain: 1, t: 0.4 }).has('Ibex'));
   assert.ok(census({ sea: 1, trees: 0 }).has('Dolphin') && census({ sea: 1, trees: 0 }).has('Humpback whale'));
