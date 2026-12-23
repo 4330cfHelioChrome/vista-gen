@@ -203,6 +203,8 @@ export class Birds {
   private taken = new Map<string, Bird>();
   enabled = true;
   maxFlocks = FLOCKS.medium;
+  /** Share of the flocks that fly in this weather. */
+  activity = 1;
   readonly flocks: Flock[] = [];
   private meshes: (THREE.InstancedMesh | null)[] = BIRDS.map(() => null);
   private time = 0;
@@ -238,7 +240,9 @@ export class Birds {
     this.wait -= dt;
     this.nests.update(dt, cam, world, night);
     this.house(cam);
-    if (this.wait <= 0 && this.flocks.filter((f) => !f.site).length < this.maxFlocks) {
+    const flying = this.flocks.filter((f) => !f.site), allowed = Math.ceil(this.maxFlocks * this.activity);
+    for (const f of flying.slice(allowed)) if (!f.resting) f.leaving += dt; // off to shelter
+    if (this.wait <= 0 && flying.length < allowed) {
       // Quickly at first, then now and then.
       this.wait = this.tries++ < 25 ? 0.03 : 0.5;
       this.spawn(cam, velocity, world, yaw);
