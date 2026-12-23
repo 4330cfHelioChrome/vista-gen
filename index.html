@@ -55,6 +55,9 @@
           <label class="row">Time <span id="time-label"></span>
             <input id="time" type="range" min="0" max="24" step="0.01" />
           </label>
+          <label class="row">Weather <span id="weather-label"></span>
+            <select id="weather"><option value="auto">Auto (fits the climate)</option></select>
+          </label>
           <label class="check"><input id="cycle" type="checkbox" /> Day/night cycle</label>
           <div class="row">Vegetation year <span id="year-label"></span>
             <input id="year" type="range" min="0" max="3000" step="1" aria-label="Vegetation year" />
@@ -86,7 +89,7 @@
           <label class="check" title="Lowers the resolution while the frame rate is low"><input id="auto-res" type="checkbox" checked /> Adaptive resolution</label>
           <label class="check"><input id="birds" type="checkbox" checked /> Birds</label>
           <label class="check"><input id="animals" type="checkbox" checked /> Wildlife</label>
-          <label class="row">Animal sounds
+          <label class="row">Sound
             <input id="volume" type="range" min="0" max="1" step="0.01" value="0.6" />
           </label>
           <label class="row">Clouds
