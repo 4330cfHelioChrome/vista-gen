@@ -47,6 +47,16 @@ export const atmo = {
   uGrassDist: { value: 170 },
   /** 0 = day, 1 = night. */
   uNight: { value: 0 },
+  /** Weather: wet ground, fresh snow cover, falling rain (all 0..1) and wind (1 = breeze). */
+  uWet: { value: 0 },
+  uSnowCover: { value: 0 },
+  uRain: { value: 0 },
+  uWind: { value: 1 },
+  /** Weather mist: density at the ground (1/m), how fast it thins upwards (1/m), height of the ground. */
+  uMist: { value: new THREE.Vector3(0, 1 / 800, 0) },
+  /** Lightning: brightness 0..1 and direction. */
+  uFlash: { value: 0 },
+  uFlashDir: { value: new THREE.Vector3(0, 1, 0) },
   uNoise: { value: noiseLattice() },
 };
 
@@ -92,6 +102,24 @@ vec3 vgFbmD(vec2 p, float soft) {
 }
 `;
 
+/** Slope (d/dx, d/dz) of the rings that raindrops draw on water. */
+export const GLSL_DROP_RINGS = /* glsl */ `
+vec2 vgDropRings(vec2 p) {
+  vec2 s = vec2(0.0);
+  for (int i = 0; i < 3; i++) {
+    float k = float(i);
+    vec2 q = p * (1.7 + 0.8 * k) + k * 7.3, c = floor(q);
+    float t = uTime * 1.5 + vgHash(c + k * 31.0) * 17.0, turn = floor(t), f = t - turn;
+    vec2 seed = c + mod(turn, 64.0) * 3.0 + k * 11.0;
+    if (vgHash(seed) > uRain * 1.3 + 0.1) continue;
+    vec2 d = q - c - 0.35 - 0.3 * vec2(vgHash(seed + 5.0), vgHash(seed + 9.0));
+    float r = length(d), w = r - f * 0.34;
+    s += d / max(r, 0.01) * sin(w * 55.0) * exp(-w * w * 420.0) * (1.0 - f);
+  }
+  return s * 0.3;
+}
+`;
+
 /**
  * Water optics, adapted from Photon Shaders by SixthSurge (include/fog/simple_fog.glsl,
  * settings.glsl; see licenses/PHOTON_LICENSE.txt): per-channel absorption
@@ -130,18 +158,38 @@ const FOG_FRAGMENT = /* glsl */ `
   // Analytic integral of density * exp(-falloff * height) along the view ray.
   float vgLine = abs(vgDy) > 1e-4 ? (1.0 - exp(-vgDy)) / vgDy : 1.0;
   float vgOptical = uFogDensity * exp(-vgCamH * uFogFalloff) * vgDist * vgLine;
+  if (uMist.x > 0.0) {
+    // The same integral for the mist of the weather, which lies on the ground around the camera.
+    float vgMy = vgRay.y * uMist.y;
+    float vgMl = abs(vgMy) > 1e-4 ? (1.0 - exp(-clamp(vgMy, -30.0, 30.0))) / vgMy : 1.0;
+    vgOptical += uMist.x * exp(min(-(cameraPosition.y - uMist.z) * uMist.y, 1.0)) * vgDist * min(vgMl, 50.0);
+  }
   float vgFog = 1.0 - exp(-vgOptical);
   vec3 vgSky = vec3(0.5, 0.6, 0.7);
   #if defined(USE_ENVMAP) && defined(ENVMAP_TYPE_PMREM)
     vec3 vgFd = normalize(vec3(vgDir.x, max(vgDir.y, 0.06), vgDir.z));
     vgSky = textureLod(envMap, envMapRotation * vgFd, roughnessToMip(0.35)).rgb;
   #endif
+  vgSky += vec3(0.5, 0.56, 0.7) * uFlash * (0.35 + 0.9 * pow(max(dot(vgDir, uFlashDir), 0.0), 6.0));
   vgFogAmount = clamp(vgFog, 0.0, 1.0);
   gl_FragColor.rgb = mix(gl_FragColor.rgb, vgSky, vgFogAmount);
 }
 `;
 
+/** Plants: wet leaves are darker and shinier, snow settles on what faces up. */
+const WEATHERED = /* glsl */ `
+#include <normal_fragment_maps>
+diffuseColor.rgb *= 1.0 - 0.28 * uWet;
+roughnessFactor = mix(roughnessFactor, 0.55, uWet * 0.7);
+if (uSnowCover > 0.0) {
+  float vgUp = dot(normal, normalize((viewMatrix * vec4(0.0, 1.0, 0.0, 0.0)).xyz));
+  diffuseColor.rgb = mix(diffuseColor.rgb, vec3(0.8, 0.84, 0.9), smoothstep(0.05, 0.55, vgUp) * uSnowCover * VG_SNOW_HOLD);
+}
+`;
+
 export interface PatchOptions {
+  /** Rain and snow show on this material; 0..1 = how much snow it holds. */
+  weathered?: number;
   /** Extra uniforms for this material. */
   uniforms?: Record<string, THREE.IUniform>;
   vertexHeader?: string;
@@ -172,7 +220,7 @@ export function patchMaterial<T extends THREE.Material>(mat: T, o: PatchOptions)
     shader.vertexShader = shader.vertexShader
       .replace(
         '#include <common>',
-        `#include <common>\nvarying vec3 vWorldPos;\nuniform float uTime; uniform float uYear; uniform float uCurvature; uniform float uSplitK; uniform float uGrassDist;\n${o.vertexHeader ?? ''}`,
+        `#include <common>\nvarying vec3 vWorldPos;\nuniform float uTime; uniform float uYear; uniform float uCurvature; uniform float uSplitK; uniform float uGrassDist; uniform float uWind;\n${o.vertexHeader ?? ''}`,
       )
       .replace('#include <begin_vertex>', `#include <begin_vertex>\n${o.vertexBegin ?? ''}`)
       // Own projection: world position, then the planet's curvature drops distant
@@ -197,6 +245,7 @@ export function patchMaterial<T extends THREE.Material>(mat: T, o: PatchOptions)
         varying vec3 vWorldPos;
         uniform float uTime; uniform vec3 uSunDir; uniform float uFogDensity; uniform float uFogFalloff;
         uniform float uFloraDist; uniform float uNight;
+        uniform float uWet; uniform float uSnowCover; uniform float uRain; uniform vec3 uMist; uniform float uFlash; uniform vec3 uFlashDir;
         float vgFogAmount = 0.0;
         ${GLSL_NOISE}
         ${GLSL_WATER}
@@ -206,6 +255,7 @@ export function patchMaterial<T extends THREE.Material>(mat: T, o: PatchOptions)
     if (o.colorFragment) shader.fragmentShader = shader.fragmentShader.replace('#include <color_fragment>', o.colorFragment);
     if (o.roughnessFragment)
       shader.fragmentShader = shader.fragmentShader.replace('#include <roughnessmap_fragment>', `#include <roughnessmap_fragment>\n${o.roughnessFragment}`);
+    if (o.weathered) shader.fragmentShader = shader.fragmentShader.replace('#include <normal_fragment_maps>', WEATHERED.replace('VG_SNOW_HOLD', o.weathered.toFixed(2)));
     if (o.normalFragment) shader.fragmentShader = shader.fragmentShader.replace('#include <normal_fragment_maps>', o.normalFragment);
     for (const [a, b] of o.vertexReplace ?? []) shader.vertexShader = shader.vertexShader.replace(a, b);
     for (const [a, b] of o.fragmentReplace ?? []) shader.fragmentShader = shader.fragmentShader.replace(a, b);
