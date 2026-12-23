@@ -1,3 +1,4 @@
+import { atmo } from './atmosphere.ts';
 import * as THREE from 'three';
 
 /** A place where a bird can sit down. */
@@ -44,7 +45,7 @@ export function treeSeat(t: Tree, top: number, year: () => number, time: () => n
     at(out) {
       const y = year();
       if (y > life[1] || y <= life[0]) return false;
-      const g = (1 - Math.exp(-(y - life[0]) * life[2])) ** 1.3 / life[3], ph = m[12] * 0.05 + m[14] * 0.07, s = Math.max(p.y * g - 1, 0) * 0.008;
+      const g = (1 - Math.exp(-(y - life[0]) * life[2])) ** 1.3 / life[3], ph = m[12] * 0.05 + m[14] * 0.07, s = Math.max(p.y * g - 1, 0) * 0.008 * atmo.uWind.value;
       const a = p.x * g + Math.sin(time() * 1.3 + ph) * s, b = p.y * g, c = p.z * g + Math.cos(time() * 1.07 + ph * 1.3) * s * 0.7;
       out.set(m[0] * a + m[4] * b + m[8] * c + m[12], m[1] * a + m[5] * b + m[9] * c + m[13], m[2] * a + m[6] * b + m[10] * c + m[14]);
       return true;
