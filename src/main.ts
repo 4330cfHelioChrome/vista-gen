@@ -25,13 +25,21 @@ import { Grass } from './render/grass.ts';
 import { Impostors } from './render/impostors.ts';
 import { zones, type Zones } from './world/tileBuilder.ts';
 import { SkySystem } from './render/sky.ts';
+import { AutoResolution } from './render/autoResolution.ts';
 import { FlyControls } from './controls/flyControls.ts';
 
 const $ = <T extends HTMLElement>(id: string) => document.getElementById(id) as T;
 
 // ---------------------------------------------------------------- renderer
 const canvas = $<HTMLCanvasElement>('view');
-const renderer = new THREE.WebGLRenderer({ canvas, antialias: false, logarithmicDepthBuffer: true, powerPreference: 'high-performance' });
+/**
+ * The view spans 0.5 m to 400 km. A reversed 32-bit float depth buffer covers that and lets the
+ * GPU skip hidden pixels before shading them; a logarithmic one (for browsers without
+ * EXT_clip_control) has to run the shader first.
+ */
+const context = canvas.getContext('webgl2', { alpha: true, depth: true, stencil: false, antialias: false, premultipliedAlpha: true, powerPreference: 'high-performance' });
+const reversed = !!context?.getExtension('EXT_clip_control');
+const renderer = new THREE.WebGLRenderer({ canvas, context: context ?? undefined, antialias: false, reversedDepthBuffer: reversed, logarithmicDepthBuffer: !reversed, powerPreference: 'high-performance' });
 renderer.setPixelRatio(Math.min(window.devicePixelRatio, 1.5));
 renderer.setSize(window.innerWidth, window.innerHeight);
 renderer.toneMapping = THREE.ACESFilmicToneMapping;
@@ -43,49 +51,77 @@ const scene = new THREE.Scene();
 scene.environmentIntensity = 0.5;
 const camera = new THREE.PerspectiveCamera(62, window.innerWidth / window.innerHeight, 0.5, 400000);
 
-const composer = new EffectComposer(renderer, new THREE.WebGLRenderTarget(1, 1, { type: THREE.HalfFloatType, samples: 4 }));
+const target = new THREE.WebGLRenderTarget(1, 1, { type: THREE.HalfFloatType, samples: 4, resolveDepthBuffer: false });
+if (reversed) target.depthTexture = new THREE.DepthTexture(1, 1, THREE.FloatType);
+const composer = new EffectComposer(renderer, target);
 composer.addPass(new RenderPass(scene, camera));
 const bloom = new UnrealBloomPass(new THREE.Vector2(256, 256), 0.15, 0.5, 8.0);
+// The glow is blurred anyway: half the resolution, a quarter of the pixels.
+const sizeBloom = bloom.setSize.bind(bloom);
+bloom.setSize = (w, h) => sizeBloom(w / 2, h / 2);
 composer.addPass(bloom);
 composer.addPass(new OutputPass());
 
 // ---------------------------------------------------------------- shadows
 let csm: CSM | null = null;
+/** CSM reads the view frustum from a standard projection, so it gets its own camera (the main one may use reversed depth). */
+const shadowEye = new THREE.PerspectiveCamera();
+shadowEye.matrixWorld = camera.matrixWorld;
+function aimShadowEye(): void {
+  shadowEye.fov = camera.fov; shadowEye.aspect = camera.aspect; shadowEye.near = camera.near; shadowEye.far = camera.far;
+  shadowEye.updateProjectionMatrix();
+}
 const csmMaterials: THREE.Material[] = [];
+const shadowViews: { dir: THREE.Vector3; pos: THREE.Vector3; age: number }[] = [];
+const SHADOW_EVERY = [2, 4, 8, 12];
+let shadowFrame = 0;
 function makeCSM(quality: string): void {
   csm?.remove();
   csm?.dispose();
   const size = quality === 'high' ? 4096 : quality === 'low' ? 1024 : 2048;
+  aimShadowEye();
   csm = new CSM({
-    camera, parent: scene, cascades: quality === 'low' ? 2 : 4, maxFar: quality === 'low' ? 900 : 2200,
+    camera: shadowEye, parent: scene, cascades: quality === 'low' ? 2 : 4, maxFar: quality === 'low' ? 900 : 2200,
     mode: 'practical', shadowMapSize: size, lightDirection: new THREE.Vector3(-1, -1, -1).normalize(),
     lightNear: 1, lightFar: 9000, lightMargin: 2500, shadowBias: -0.0002,
   });
   csm.fade = true;
-  for (const l of csm.lights) l.shadow.normalBias = 0.6;
+  csm.lights.forEach((l, i) => {
+    l.shadow.normalBias = 0.6;
+    l.shadow.autoUpdate = false;
+    // Where this cascade starts (m, with room for the fade between two): plants whose shadow can't reach it are skipped.
+    l.shadow.camera.userData.from = i ? csm!.maxFar * csm!.breaks[i - 1] * 0.8 : 0;
+  });
+  shadowViews.length = 0;
   for (const m of csmMaterials) { setupCSM(m); m.needsUpdate = true; }
 }
 /**
- * Shadow maps are redrawn only when needed: the nearest cascade every frame, farther ones
- * in turn every 2nd / 4th frame, or at once when the camera has turned or moved noticeably.
+ * At most one shadow map is redrawn per frame, so the work is spread evenly: the nearest cascade
+ * every other frame, and in between the one of the others that has waited longest compared with
+ * how often it is due (sooner when the camera has turned or moved). A map stays correct while it
+ * waits, only the swaying of the trees lags. A jump of the camera redraws all of them at once.
  */
-const shadowViews: { dir: THREE.Vector3; pos: THREE.Vector3 }[] = [];
-let shadowFrame = 0;
 const viewDir = new THREE.Vector3();
 function scheduleShadows(): void {
   if (!csm) return;
-  shadowFrame++;
   camera.getWorldDirection(viewDir);
-  csm.lights.forEach((l, i) => {
-    const last = (shadowViews[i] ??= { dir: new THREE.Vector3(), pos: new THREE.Vector3(Infinity, 0, 0) });
-    const every = i === 0 ? 1 : i === 1 ? 2 : 4;
-    const reach = csm!.maxFar * csm!.breaks[i];
-    l.shadow.autoUpdate = false;
-    if (shadowFrame % every === (i === 3 ? 2 : 0) % every || last.dir.dot(viewDir) < 0.9995 || last.pos.distanceTo(camera.position) > reach * 0.02) {
-      l.shadow.needsUpdate = true;
-      last.dir.copy(viewDir); last.pos.copy(camera.position);
-    }
+  const redraw = (i: number) => {
+    csm!.lights[i].shadow.needsUpdate = true;
+    const last = shadowViews[i];
+    last.dir.copy(viewDir); last.pos.copy(camera.position); last.age = 0;
+  };
+  let due = -1, most = 1;
+  const nearest = shadowFrame++ % 2 === 0;
+  csm.lights.forEach((_, i) => {
+    const last = (shadowViews[i] ??= { dir: new THREE.Vector3(), pos: new THREE.Vector3(Infinity, 0, 0), age: 0 });
+    last.age++;
+    const turn = Math.acos(Math.min(1, last.dir.dot(viewDir))), way = last.pos.distanceTo(camera.position) / (csm!.maxFar * csm!.breaks[i]);
+    if ((i === 0 && nearest) || turn > 0.25 || way > 0.2) { redraw(i); return; }
+    if (nearest || i === 0) return;
+    const need = last.age / SHADOW_EVERY[i] + turn / 0.03 + way / 0.02;
+    if (need >= most) { most = need; due = i; }
   });
+  if (due > 0) redraw(due);
 }
 /** Registers a material with CSM. Our own shader patch chains onto CSM's onBeforeCompile. */
 function setupCSM(m: THREE.Material): void {
@@ -137,6 +173,9 @@ animals.materials.forEach(setupCSM);
 
 const terrain = new Terrain(terrainMat, water.inlandMaterial, { vegetation, midVegetation, farVegetation, grass, flowers, impostors });
 scene.add(terrain.group, vegetation.group, midVegetation.group, farVegetation.group, grass.mesh, flowers.mesh, impostors.group, water.mesh, birds.group, animals.group);
+// Near plants first: they hide a good part of the costly ground behind them.
+vegetation.group.renderOrder = -2;
+grass.mesh.renderOrder = flowers.mesh.renderOrder = -1;
 const sky = new SkySystem(renderer, scene);
 const controls = new FlyControls(camera, canvas);
 
@@ -355,12 +394,23 @@ $<HTMLSelectElement>('view-dist').onchange = (e) => {
   terrain.viewDistance = Number((e.target as HTMLSelectElement).value);
   terrain.invalidate();
 };
+/** Pixel ratio of the quality preset; the adaptive resolution scales it down when needed. */
+let maxRatio = 1.5;
+const autoRes = new AutoResolution();
+function pixelRatio(scale = autoRes.scale): void {
+  renderer.setPixelRatio(Math.min(window.devicePixelRatio, maxRatio) * scale);
+  composer.setPixelRatio(renderer.getPixelRatio());
+}
+$<HTMLInputElement>('auto-res').onchange = (e) => { autoRes.on = (e.target as HTMLInputElement).checked; autoRes.reset(); pixelRatio(); };
 function applyQuality(q: string): void {
   terrain.splitK = q === 'high' ? 2.2 : q === 'low' ? 1.2 : 1.6;
   terrain.shadowMaxSize = q === 'high' ? 1024 : q === 'low' ? 256 : 512;
   terrain.detailRange = q === 'high' ? 260 : q === 'low' ? 100 : 140;
   terrain.midRange = q === 'high' ? 600 : q === 'low' ? 260 : 360;
-  renderer.setPixelRatio(Math.min(window.devicePixelRatio, q === 'high' ? 2 : q === 'low' ? 1 : 1.5));
+  maxRatio = q === 'high' ? 2 : q === 'low' ? 1 : 1.5;
+  const samples = q === 'low' ? 2 : 4;
+  for (const t of [composer.renderTarget1, composer.renderTarget2]) if (t.samples !== samples) { t.samples = samples; t.dispose(); }
+  autoRes.reset();
   resize();
   makeCSM(q);
   birds.maxFlocks = FLOCKS[q] ?? FLOCKS.medium;
@@ -398,6 +448,8 @@ $('teleport').onclick = () => {
   controls.velocity.set(0, 0, 0);
 };
 function screenshot(): void {
+  const scaled = autoRes.scale < 1;
+  if (scaled) pixelRatio(1); // always in full resolution
   composer.render();
   canvas.toBlob((b) => {
     if (!b) return;
@@ -407,6 +459,7 @@ function screenshot(): void {
     a.click();
     setTimeout(() => URL.revokeObjectURL(a.href), 2000);
   });
+  if (scaled) { pixelRatio(); composer.render(); }
   toast('Screenshot saved');
 }
 $('shot').onclick = screenshot;
@@ -422,10 +475,11 @@ window.addEventListener('keydown', (e) => {
 function resize(): void {
   const w = window.innerWidth, h = window.innerHeight;
   renderer.setSize(w, h, false);
-  composer.setPixelRatio(renderer.getPixelRatio());
+  pixelRatio();
   composer.setSize(w, h);
   camera.aspect = w / h;
   camera.updateProjectionMatrix();
+  aimShadowEye();
   csm?.updateFrustums();
 }
 window.addEventListener('resize', resize);
@@ -548,6 +602,7 @@ function frame(): void {
   }
   if (arriving) sample.h = p.y - 1000; // place still loading: pick tiles as if near the ground
   const above = p.y - Math.max(sample.h, 0);
+  if (csm) terrain.light.copy(csm.lightDirection);
   terrain.update(camera, above, controls.velocity, dt);
   atmo.uSplitK.value = terrain.splitK;
   atmo.uFloraDist.value = terrain.floraDistance;
@@ -562,7 +617,10 @@ function frame(): void {
   csm?.update();
   scheduleShadows();
 
-  if (!veilUntil) composer.render(); // while the view is covered, leave the machine to the tile workers
+  if (!veilUntil) {
+    if (autoRes.frame(real * 1000)) pixelRatio();
+    composer.render(); // while the view is covered, leave the machine to the tile workers
+  }
 
   fps = fps * 0.95 + (1 / Math.max(dt, 1e-3)) * 0.05;
   statTimer += dt;
@@ -580,7 +638,7 @@ function frame(): void {
       `alt ${meters(p.y)} m · ground ${meters(sample.h)} m\n` +
       `${where(p.x, p.z)} · speed ${controls.speed.toFixed(0)} m/s\n` +
       `${fps.toFixed(0)} fps · tiles ${terrain.tileCount}` + (terrain.loading ? ` (+${terrain.loading})` : '') +
-      ` · cache ${terrain.cached}\n` +
+      ` · cache ${terrain.cached}` + (autoRes.scale < 1 ? ` · ${Math.round(autoRes.scale * 100)} % resolution` : '') + '\n' +
       `trees ${vegetation.total + midVegetation.total + farVegetation.total} · far trees ${impostors.total} · grass ${grass.count} · flowers ${flowers.count}` +
       (birds.total ? `\n${birds.total} birds: ${birds.names}` : '') + (animals.total ? `\n${animals.total} animals: ${animals.names}` : '');
   }
@@ -589,4 +647,4 @@ function frame(): void {
 requestAnimationFrame(frame);
 
 // Debug hook for automated screenshots.
-Object.assign(window, { __vista: { camera, controls, sky, terrain, world: () => world, setSeed, setEarth, PLACES, setYear, setGrowing, atmo, renderer, scene, bloom, grass, impostors, birds, animals, sound, wild: wildWorld } });
+Object.assign(window, { __vista: { camera, controls, sky, terrain, world: () => world, setSeed, setEarth, PLACES, setYear, setGrowing, atmo, renderer, scene, autoRes, bloom, grass, impostors, birds, animals, sound, wild: wildWorld } });
