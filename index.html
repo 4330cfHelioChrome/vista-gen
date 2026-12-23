@@ -30,6 +30,7 @@
             <label class="row">Place
               <select id="place"></select>
             </label>
+            <button id="open-map" class="wide">🗺 Choose on the world map</button>
             <label class="row">Latitude, longitude
               <span class="inline">
                 <input id="coords" type="text" spellcheck="false" placeholder="37.57, 126.98 or a map link" />
@@ -113,6 +114,25 @@
       </section>
       <div id="toast"></div>
     </div>
+
+    <dialog id="map" aria-label="World map">
+      <canvas id="map-canvas" tabindex="0" aria-label="World map: drag to move, scroll or pinch to zoom, click to choose a place"></canvas>
+      <header>
+        <h2>Choose a place</h2>
+        <button id="map-close">Close</button>
+      </header>
+      <div id="map-zoom">
+        <button id="map-in" aria-label="Zoom in">+</button>
+        <button id="map-out" aria-label="Zoom out">−</button>
+      </div>
+      <div id="map-card">
+        <div id="map-text" aria-live="polite">
+          <div id="map-name"></div>
+          <div id="map-facts"></div>
+        </div>
+        <button id="map-go" disabled>Go here</button>
+      </div>
+    </dialog>
 
     <script type="module" src="/src/main.ts"></script>
   </body>
