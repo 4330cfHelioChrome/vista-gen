@@ -78,6 +78,8 @@ export interface TileData {
   foliage: Float32Array;
   /** x: height offset to the parent LOD surface (for geomorphing), y: tile size, z: lake / river water level (-1e4 when none). */
   morph: Float32Array;
+  /** Triangles, only for tiles with cliffs (see cliffIndex); all others use tileIndex(). */
+  index?: Uint16Array;
   /** Lakes / rivers above sea level: local positions + indices (may be empty). */
   waterPos: Float32Array;
   waterIndex: Uint32Array;
@@ -129,13 +131,13 @@ const EDGE = Array.from({ length: 4 * R1 }, (_, e) => {
   const k = e % R1;
   return [k, TILE_RES * R1 + k, k * R1, k * R1 + TILE_RES][Math.floor(e / R1)];
 });
-/** Triangles of a tile (grid + skirts): the same for every tile. */
-export function tileIndex(): Uint16Array {
+/** Triangles of a tile (grid + skirts), with alternating diagonals: the same for every tile without cliffs. */
+export function tileIndex(flip?: Uint8Array): Uint16Array {
   const R = TILE_RES, idx: number[] = [];
   for (let j = 0; j < R; j++) {
     for (let i = 0; i < R; i++) {
       const a = j * R1 + i, b = a + 1, c = a + R1, d = c + 1;
-      if ((i + j) & 1) idx.push(a, c, b, b, c, d);
+      if (((i + j) & 1) !== (flip ? flip[j * R + i] : 0)) idx.push(a, c, b, b, c, d);
       else idx.push(a, c, d, a, d, b);
     }
   }
@@ -147,6 +149,21 @@ export function tileIndex(): Uint16Array {
     }
   }
   return new Uint16Array(idx);
+}
+
+/**
+ * Alternating diagonals turn a cliff edge into saw teeth. In steep cells the diagonal follows
+ * the edge instead: it joins the two opposite corners that are closest in height.
+ */
+function cliffIndex(H: Float32Array, G: number, step: number): Uint16Array | undefined {
+  const R = TILE_RES;
+  let flip: Uint8Array | undefined;
+  for (let j = 0; j < R; j++) for (let i = 0; i < R; i++) {
+    const k = (j + 1) * G + i + 1, ad = Math.abs(H[k] - H[k + G + 1]), bc = Math.abs(H[k + 1] - H[k + G]);
+    if (Math.abs(ad - bc) < step * 0.7) continue;
+    if ((bc < ad) !== (((i + j) & 1) === 1)) (flip ??= new Uint8Array(R * R))[j * R + i] = 1;
+  }
+  return flip && tileIndex(flip);
 }
 
 const lin = hexToLinear;
@@ -524,7 +541,7 @@ export function buildTile(req: TileRequest): TileData {
   if (req.size <= GRASS_MAX_TILE) [grass, flowers] = placeGrass(req, grid);
 
   return {
-    year, base, positions, normals, ground, rock, params, patch, foliage, morph,
+    year, base, positions, normals, ground, rock, params, patch, foliage, morph, index: req.size <= 512 ? cliffIndex(H, G, step) : undefined,
     waterPos: new Float32Array(wp), waterIndex: new Uint32Array(wi), waterData: new Float32Array(wd),
     flora, impostors, grass, flowers, minY: minY - skirt, maxY,
   };
