@@ -6,7 +6,7 @@ import { World, makeSample } from '../src/world/generator.ts';
 import { hashSeed } from '../src/world/noise.ts';
 import { MODELS, SPECIES, Sp } from '../src/world/species.ts';
 import { GROWTH } from '../src/world/traits.ts';
-import { FLORA_MAX_TILE, RUN, buildTile } from '../src/world/tileBuilder.ts';
+import { FLORA_MAX_TILE, RUN, buildTile, tileIndex } from '../src/world/tileBuilder.ts';
 
 const seed = hashSeed('vista');
 
@@ -73,4 +73,43 @@ test('lilies float on still water, land plants stay out of it', () => {
     for (let i = 0; i < flora.runs.length; i += RUN) if (Math.floor(flora.runs[i] / MODELS) === Sp.WaterLily) lilies += flora.runs[i + 2];
   }
   assert.ok(lilies > 20, `${lilies} lily patches`);
+});
+
+test('cliffs are steep, but never break off sheer', () => {
+  const w = new World(5), s = makeSample();
+  let karst = 0, steep = 0, sheer = 0;
+  // Karst towers cover whole regions: look for them on a coarse grid, then walk through in 2 m steps.
+  for (let x = -90000; x < 90000 && karst < 60000; x += 3000) for (let z = -90000; z < 90000; z += 3000) {
+    w.sample(x, z, s);
+    if (s.karst < 0.3) continue;
+    let last = s.h;
+    for (let d = 2; d < 1200; d += 2) {
+      const h = w.height(x + d, z), slope = Math.abs(h - last) / 2;
+      karst++; last = h;
+      if (slope > 2) steep++;
+      if (slope > 9) sheer++;
+    }
+  }
+  assert.ok(karst > 5000, `${karst} karst steps`);
+  assert.ok(steep / karst > 0.02, `only ${steep} of ${karst} steep`);
+  assert.ok(sheer / karst < 0.001, `${sheer} of ${karst} sheer`);
+});
+
+test('in steep tiles the triangles follow the cliff edge', () => {
+  let found = 0;
+  for (const [x, z] of [[40704, 1279], [40700, 1500], [-85099, 91566]]) { // at karst towers
+    const d = buildTile({ seed, x: Math.floor(x / 128) * 128, z: Math.floor(z / 128) * 128, size: 128, year: 600, ahead: 0 });
+    found++;
+    assert.ok(d.index, `own triangles at ${x}, ${z}`);
+    assert.equal(d.index.length, tileIndex().length);
+    // Every grid cell keeps its two triangles: all four corners used, area unchanged.
+    let area = 0;
+    for (let k = 0; k < 64 * 64 * 6; k += 3) {
+      const [a, b, c] = [d.index[k] * 3, d.index[k + 1] * 3, d.index[k + 2] * 3], p = d.positions;
+      const t = (p[b] - p[a]) * (p[c + 2] - p[a + 2]) - (p[c] - p[a]) * (p[b + 2] - p[a + 2]);
+      assert.ok(t < 0, 'facing up'); area -= t / 2;
+    }
+    assert.ok(Math.abs(area - 128 * 128) < 1);
+  }
+  assert.ok(found === 3);
 });
