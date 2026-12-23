@@ -3,7 +3,7 @@ import { BIOMES, biomeWeights } from './biomes.ts';
 
 export const SEA_LEVEL = 0;
 /** Bump when generation changes, so cached tiles from older versions are not reused. */
-export const GENERATOR_VERSION = 7;
+export const GENERATOR_VERSION = 8;
 
 export interface Sample {
   /** Terrain height in meters (sea level = 0). */
@@ -33,6 +33,10 @@ export interface Sample {
   volcano: number;
   /** 0..1 lake basin. */
   lake: number;
+  /** 0..1 bare bedrock band (shield country, rocky highlands). */
+  outcrop: number;
+  /** 0..1 dry lake bed (playa). */
+  pan: number;
   /** River current (m/s, world x / z); 0 for still water. */
   fx: number;
   fz: number;
@@ -41,7 +45,7 @@ export interface Sample {
 export function makeSample(): Sample {
   return {
     h: 0, water: -Infinity, t: 0, m: 0, v: 0, valley: 0, w: new Float32Array(BIOMES.length), biome: 0,
-    land: 0, river: 0, mountain: 0, karst: 0, volcano: 0, lake: 0, fx: 0, fz: 0,
+    land: 0, river: 0, mountain: 0, karst: 0, volcano: 0, lake: 0, outcrop: 0, pan: 0, fx: 0, fz: 0,
   };
 }
 
@@ -50,6 +54,9 @@ const MESA = BIOMES.map((b) => b.mesa ?? 0);
 const FLATTEN = BIOMES.map((b) => b.flatten ?? 0);
 const HILLS = BIOMES.map((b) => b.hills ?? 1);
 const PONDS = BIOMES.map((b) => b.ponds ?? 0);
+const SHIELD = BIOMES.map((b) => b.shield ?? 0);
+const MOUNDS = BIOMES.map((b) => b.mounds ?? 0);
+const PLAYA = BIOMES.map((b) => b.playa ?? 0);
 
 /**
  * Base surface height from continentalness: deep oceans, a continental shelf,
@@ -79,6 +86,7 @@ const MAX_MOUNTAIN = 2000;
  *   hills, flat plains.
  * - Long mountain ranges follow ridge "spines"; peaks are ridged noise blended
  *   with smooth noise so they are tall but not needle-shaped.
+ * - Bedrock bands (shield country), dry lake beds, stepped river bluffs in dry country.
  * - Features: karst towers, volcanoes, lakes with islands, rivers that carve valleys
  *   even through high ground, dunes, mesas, swamp ponds.
  */
@@ -111,10 +119,10 @@ export class World {
     const v = clamp(0.5 + this.variant.fbm(wx / 21000 - 17, wz / 21000 + 31, 3) * 1.2, 0, 1);
     out.t = t; out.m = m; out.v = v;
     out.biome = biomeWeights(t, m, v, out.w);
-    let dunes = 0, mesa = 0, flatten = 0, hills = 0, ponds = 0;
+    let dunes = 0, mesa = 0, flatten = 0, hills = 0, ponds = 0, shield = 0, playa = 0, mounds = 0;
     for (let i = 0; i < BIOMES.length; i++) {
       const wi = out.w[i];
-      dunes += DUNES[i] * wi; mesa += MESA[i] * wi; flatten += FLATTEN[i] * wi; hills += HILLS[i] * wi; ponds += PONDS[i] * wi;
+      dunes += DUNES[i] * wi; mesa += MESA[i] * wi; flatten += FLATTEN[i] * wi; hills += HILLS[i] * wi; ponds += PONDS[i] * wi; shield += SHIELD[i] * wi; playa += PLAYA[i] * wi; mounds += MOUNDS[i] * wi;
     }
 
     // --- Continents -----------------------------------------------------------
@@ -153,6 +161,11 @@ export class World {
       const d = this.dune.ridged(wx / 420 + this.dune.at(x / 2000, z / 2000) * 0.4, wz / 260, 3);
       h += d * 38 * dunes * land * (1 - relief);
     }
+    if (mounds > 0.02) {
+      // Soft clay weathers into rows of rounded, gullied hills.
+      const d = this.dune.fbm(wx / 900 + 60, wz / 900, 2) * 0.5 + 0.5, g = 1 - Math.abs(this.ridge.fbm(x / 210, z / 210, 3)) * 1.6;
+      h += (smoothstep(0.42, 0.66, d) * 60 + 14) * Math.max(0.15, 1 - g * g * 0.7) * mounds * land * (1 - relief);
+    }
     if (mesa > 0.01) {
       const plateau = smoothstep(0.05, 0.25, this.mesa.fbm(wx / 2600, wz / 2600, 4)) * 240;
       let hm = h + plateau;
@@ -161,6 +174,33 @@ export class World {
       h = lerp(h, hm, mesa * land * (1 - relief));
     }
     if (flatten > 0.01) h = lerp(h, Math.min(h, 3 + (h - 3) * 0.35), flatten * 0.6 * (1 - relief));
+
+    // Shield country: old bedrock scraped by ice breaks through the soil in long, low,
+    // winding bands with steps on their flanks; soil, trees and pools lie between them.
+    out.outcrop = 0;
+    if (shield > 0.03) {
+      const bend = this.detail.at(x / 1100 + 13, z / 1100) * 1.4;
+      // Stretched along one axis: the direction of the ice.
+      const a = this.dune.fbm((x * 0.8 + z * 0.6) / 1500 + 40, (z * 0.8 - x * 0.6) / 260 + bend, 3);
+      // Broken up along its length, with ragged edges.
+      const b = this.detail.fbm(x / 520 - 30, z / 520 + 8, 2) * 0.4 + this.dune.fbm(x / 75 + 9, z / 75 - 9, 3) * 0.24;
+      const band = smoothstep(0.06, 0.2, a + b) * smoothstep(0.03, 0.35, shield) * land;
+      out.outcrop = band;
+      // Rock breaks along joints: low steps instead of a round back.
+      const k = (band * (3 + 9 * smoothstep(0.1, 0.6, a + b)) + this.hill.fbm(x / 60, z / 60, 2) * 2.5 * band) / 3.2, fk = Math.floor(k);
+      h += lerp(k, fk + smoothstep(0.55, 0.95, k - fk), 0.75) * 3.2 * Math.min(1.2, 0.5 + shield * 0.5);
+    }
+    // Playas: the lowest parts of dry basins hold a dead level pan of clay and salt.
+    out.pan = 0;
+    if (playa > 0.05) {
+      const n = this.mesa.fbm(wx / 5200 + 21, wz / 5200 - 8, 3) + this.detail.fbm(x / 420, z / 420, 2) * 0.05;
+      const pan = smoothstep(0.05, 0.11, n) * smoothstep(0.05, 0.4, playa) * smoothstep(0.08, 0.2, c) * (1 - smoothstep(0.05, 0.16, relief));
+      // Alluvial fans: the ground slopes gently down to the pan.
+      const fan = smoothstep(-0.2, 0.09, n) * smoothstep(0.05, 0.4, playa) * smoothstep(0.08, 0.2, c) * (1 - smoothstep(0.05, 0.3, relief));
+      h = lerp(h, Math.min(h, base + 3 + (h - base) * 0.12), fan * 0.75);
+      h = lerp(h, base + 1.5, pan);
+      out.pan = pan * (0.6 + 0.4 * smoothstep(0.17, 0.24, n)); // salt crust in the middle
+    }
 
     // Volcano influence first: karst towers, lakes and rivers stay off the cone.
     const vc = worley(x / 26000, z / 26000, this.seed ^ 0xb01c, this.cell);
@@ -229,6 +269,9 @@ export class World {
       const rs = this.riverValue(x, z, wx, wz);
       const rv = Math.abs(rs);
       const valley = (1 - smoothstep(0.0, 0.07, rv)) * region;
+      const dry = smoothstep(0.6, 0.74, t) * (1 - smoothstep(0.42, 0.56, m)) * (1 - relief) * (1 - 0.8 * Math.min(1, ponds));
+      // The plains of dry country stand above their rivers.
+      if (dry > 0.02) h += dry * region * 30 * smoothstep(0.012, 0.05, rv) * smoothstep(0.06, 0.18, c) * (1 - out.pan);
       out.valley = valley;
       if (valley > 0.001) {
         const rawLevel = base + 8 + relief * 380;
@@ -237,6 +280,14 @@ export class World {
         const level = Math.min(rawLevel, h - 1.5);
         const channel = (1 - smoothstep(0.0022, 0.0055, rv)) * region;
         if (h > level) h = lerp(h, level + (h - level) * 0.22, Math.pow(valley, 1.3));
+        // Dry country: the river has cut a stepped valley - flood plain, benches, bluffs.
+        if (dry > 0.02 && h > level) {
+          const k = (h - level + this.detail.at(x / 160, z / 160) * 2.5) / 11, fk = Math.floor(k);
+          const step = level + 0.8 + Math.max(0, fk + smoothstep(0.7, 0.93, k - fk)) * 11;
+          h = lerp(h, step, dry * smoothstep(0.02, 0.2, valley));
+          // Flood plain: no step may stand in the channel.
+          h = lerp(h, Math.min(h, level + 0.8), smoothstep(0, 0.25, channel) * smoothstep(0, 0.4, dry));
+        }
         const bed = level - 2 - 4 * channel;
         h = lerp(h, Math.min(h, bed), channel);
         out.river = channel;
@@ -249,9 +300,12 @@ export class World {
     }
 
     // --- Swamp ponds ------------------------------------------------------------
-    if (ponds > 0.2 && h > 0.5 && h < 40 && relief < 0.1) {
-      const p = this.detail.fbm(x / 140, z / 140, 2);
-      const pm = smoothstep(0.08, 0.18, p) * (ponds - 0.2) * 1.25;
+    const low = ponds > 0.2 ? 1 - smoothstep(30 + 90 * smoothstep(0.7, 1, ponds), 45 + 130 * smoothstep(0.7, 1, ponds), h) : 0;
+    if (low > 0 && h > 0.5 && relief < 0.1) {
+      // Above 1 the land is flooded: pools join into sheets of shallow water full of islets.
+      const flood = clamp(ponds - 1, 0, 0.6), p = this.detail.fbm(x / 140, z / 140, 2) + flood * 0.42;
+      const islets = 1 - smoothstep(0.2, 0.38, this.detail.fbm(x / 34 + 77, z / 34, 2));
+      const pm = smoothstep(0.08, 0.18, p) * Math.min(1, (ponds - 0.2) * 1.25) * islets * low;
       if (pm > 0.01) {
         const level = h + 0.6;
         h = lerp(h, level - 1.6, pm);
