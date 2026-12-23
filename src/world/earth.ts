@@ -416,7 +416,7 @@ export class EarthWorld implements TerrainSource {
     out.land = real > 0 ? 1 : 0;
     out.lake = level > h ? 1 : 0;
     out.mountain = smoothstep(600, 2200, real);
-    out.valley = out.river = out.karst = out.volcano = out.fx = out.fz = 0;
+    out.valley = out.river = out.karst = out.volcano = out.outcrop = out.pan = out.fx = out.fz = 0;
     return out;
   }
 
