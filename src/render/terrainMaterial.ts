@@ -29,7 +29,24 @@ export function createTerrainMaterial(): THREE.MeshStandardMaterial {
         transformed.y += morph.x * vgMk;
       }`,
     fragmentHeader: /* glsl */ `varying vec3 vGround; varying vec3 vRock; varying vec4 vParams; varying vec3 vNormalW; varying float vInlandLevel;
-      varying vec4 vPatch; varying vec3 vFoliage;`,
+      varying vec4 vPatch; varying vec3 vFoliage;
+      // Rock is textured from three sides (triplanar): a pattern laid on from above would be
+      // stretched into long streaks on cliffs.
+      vec3 vgSides(vec3 n) { vec3 w = n * n; w *= w; return w / (w.x + w.y + w.z); }
+      float vgTri(vec3 p, vec3 w) {
+        float s = 0.0;
+        if (w.x > 0.02) s += w.x * vgFbm(p.zy);
+        if (w.y > 0.02) s += w.y * vgFbm(p.xz);
+        if (w.z > 0.02) s += w.z * vgFbm(p.xy);
+        return s;
+      }
+      vec3 vgTriSlope(vec3 p, vec3 w) {
+        vec3 g = vec3(0.0), d;
+        if (w.x > 0.02) { d = vgFbmD(p.zy, 0.76); g.zy += w.x * d.yz; }
+        if (w.y > 0.02) { d = vgFbmD(p.xz, 0.76); g.xz += w.y * d.yz; }
+        if (w.z > 0.02) { d = vgFbmD(p.xy, 0.76); g.xy += w.z * d.yz; }
+        return g;
+      }`,
     colorFragment: /* glsl */ `
       vec3 vgN = normalize(vNormalW);
       float vgD = length(vWorldPos - cameraPosition);
@@ -56,13 +73,24 @@ export function createTerrainMaterial(): THREE.MeshStandardMaterial {
       float vgSlope = 1.0 - vgN.y;
       float vgRockMix = smoothstep(0.2, 0.34, vgSlope + (vgN1 - 0.5) * 0.18);
       vec3 vgR = vRock;
-      if (vgRockMix > 0.0) vgR *= 0.65 + 0.7 * vgFbm(vgP * 0.045 + vWorldPos.y * 0.03);
+      float vgRn = 0.47, vgRf = 0.47;
+      if (vgRockMix > 0.0) {
+        vec3 vgW = vgSides(vgN);
+        vgRn = vgTri(vWorldPos * 0.045, vgW);
+        if (vgNear > 0.0) vgRf = mix(0.47, vgTri(vWorldPos * vec3(0.3, 0.42, 0.3), vgW), vgNear);
+        // Bedding: layers of slightly different tone, gently tilted and wavy, with dark joints between them.
+        float vgBed = vWorldPos.y * 0.15 + dot(vgP, vec2(0.011, -0.007)) + vgRn * 1.7;
+        float vgWall = smoothstep(0.25, 0.55, vgSlope);
+        float vgTone = vgNoise(vec2(vgBed, dot(vgP, vec2(0.004, 0.006))));
+        float vgJoint = (1.0 - smoothstep(0.03, 0.14, abs(fract(vgBed) - 0.5) + (vgRf - 0.4) * 0.35)) * vgNear * smoothstep(0.4, 0.58, vgNoise(vgP * 0.021 + vgBed * 0.37));
+        vgR *= (0.5 + 0.55 * vgRn + 0.5 * vgRf) * mix(1.0, (0.78 + 0.44 * vgTone) * (1.0 - 0.3 * vgJoint), vgWall);
+      }
       float vgStrata = vParams.z * (1.0 - smoothstep(350.0, 700.0, vWorldPos.y));
       if (vgStrata > 0.01) {
-        float vgBand = vWorldPos.y * 0.09 + vgNoise(vgP * 0.003) * 2.5;
+        float vgBand = vWorldPos.y * 0.09 + vgNoise(vgP * 0.003) * 2.5 + vgRn * 0.4;
         vec3 vgS = mix(vec3(0.42, 0.12, 0.04), vec3(0.62, 0.30, 0.13), fract(vgBand * 0.37));
         vgS = mix(vgS, vec3(0.72, 0.55, 0.38), step(0.82, fract(vgBand * 0.23)));
-        vgR = mix(vgR, vgS * (0.8 + 0.4 * vgN1), vgStrata);
+        vgR = mix(vgR, vgS * (0.6 + 0.4 * vgRn + 0.4 * vgRf), vgStrata);
         vgG = mix(vgG, mix(vgG, vgS, 0.45 + 0.9 * clamp(vgStrata - 1.0, 0.0, 0.4)), min(vgStrata, 1.0) * smoothstep(15.0, 60.0, vWorldPos.y));
       }
       vec3 vgCol = mix(vgG, vgR, vgRockMix);
@@ -106,12 +134,17 @@ export function createTerrainMaterial(): THREE.MeshStandardMaterial {
         float vgK2 = 1.0 - smoothstep(800.0, 4000.0, vgBd);
         vec3 vgNw = normalize(vNormalW);
         vec2 vgG = vec2(0.0);
-        if (vgK1 > 0.0) vgG += vgFbmD(vWorldPos.xz * 0.5, 0.72).yz * 0.55 * vgK1;
-        if (vgK2 > 0.0) {
-          float rocky = smoothstep(0.12, 0.3, 1.0 - vgNw.y);
-          vgG += vgFbmD(vWorldPos.xz * 0.04 + vWorldPos.y * 0.01, 0.76).yz * (0.25 + 0.9 * rocky) * vgK2;
+        float rocky = smoothstep(0.12, 0.3, 1.0 - vgNw.y);
+        if (vgK1 > 0.0 && rocky < 1.0) vgG += vgFbmD(vWorldPos.xz * 0.5, 0.72).yz * 0.55 * vgK1 * (1.0 - rocky);
+        if (vgK2 > 0.0 && rocky < 1.0) vgG += vgFbmD(vWorldPos.xz * 0.04 + vWorldPos.y * 0.01, 0.76).yz * 0.25 * vgK2 * (1.0 - rocky);
+        vec3 vgGr = vec3(vgG.x, 0.0, vgG.y);
+        if (rocky > 0.0 && vgK2 > 0.0) {
+          vec3 vgW = vgSides(vgNw);
+          vec3 r = vgTriSlope(vWorldPos * vec3(0.05, 0.08, 0.05), vgW) * 1.15 * vgK2;
+          if (vgK1 > 0.0) r += vgTriSlope(vWorldPos * vec3(0.4, 0.6, 0.4), vgW) * 0.6 * vgK1;
+          vgGr += (r - vgNw * dot(r, vgNw)) * rocky;
         }
-        vec3 vgB = normalize(vgNw - vec3(vgG.x, 0.0, vgG.y));
+        vec3 vgB = normalize(vgNw - vgGr);
         normal = normalize((viewMatrix * vec4(vgB, 0.0)).xyz);
       }
     `,
