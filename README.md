@@ -193,6 +193,21 @@ realistic terrain. It can also load **real places on Earth**.
   path are generated a few seconds ahead. **Recently seen tiles are cached** in memory.
 - **Earth curvature**: distant terrain and the sea drop below the horizon like on a real globe.
 
+### Performance
+- **Adaptive resolution** (on by default, in the panel): below about 48 fps the picture is drawn
+  with fewer pixels (down to half) and gets sharp again when there is room. It notices when
+  pixels are not the bottleneck and then keeps full resolution. Screenshots are always sharp.
+- **Reversed float depth buffer**: hidden ground, trees and sky are skipped before they are shaded.
+  Near plants are drawn first and the sky last. Browsers without `EXT_clip_control` (the WebGL
+  extension this needs) use a logarithmic depth buffer as before.
+- **Cheaper shaders**: noise values come from a small baked texture (one read instead of four
+  hashes), bump normals from the exact slope of the noise (4 reads instead of 12), and each
+  detail is computed only where it can be seen.
+- **Shadows**: at most one shadow map is redrawn per frame. Outer cascades skip near trees whose
+  shadows can't reach them, and trees outside the view are kept only if they shade something in it.
+- **Memory**: ground vertices take half the space (8-bit colors, 16-bit normals), and all tiles
+  share one index buffer.
+
 ### Water (based on Photon Shaders)
 - **Ocean waves**: a sum of Gerstner waves around a wind direction moves the sea surface
   (real geometry near the camera, analytic normals farther out), with wave groups and calmer /
@@ -282,7 +297,8 @@ src/world/tile.worker.ts   Web Worker entry that runs tileBuilder off the main t
 src/world/workerPool.ts    Priority queue of tile jobs over several workers
 src/render/terrain.ts      Quadtree LOD manager: tile selection, swaps, cache, prefetch
 src/render/terrainMaterial.ts  Terrain shader: detail noise, rock, snow, strata, canopy tint
-src/render/atmosphere.ts   Shared uniforms + shader patch: fog, earth curvature
+src/render/atmosphere.ts   Shared uniforms + shader patch: fog, earth curvature, noise texture
+src/render/autoResolution.ts  Adaptive resolution: picks the render scale from frame times
 src/render/sky.ts          Sky, sun/moon light, stars, environment (IBL) capture
 src/render/water.ts        Sea waves, river flow, water optics (Photon-based), seabed depth field
 src/render/treeGen.ts      Procedural plant generator (skeleton growth, foliage, bark)
@@ -299,6 +315,7 @@ tests/earth.test.ts        Tests for Real Earth
 tests/birds.test.ts        Tests for bird habitats, models, flight, perching and nests
 tests/animals.test.ts      Tests for animal habitats, models, movement and all calls
 tests/landscape.test.ts    Tests for plant models, traits, biomes, playas, rivers and water plants
+tests/performance.test.ts  Tests for the adaptive resolution and the compact tile format
 docs/superpowers/          Design and plan of Real Earth
 public/favicon.svg         Site icon: a 'V' drawn as contour lines with a sun (copied as-is by Vite)
 .github/workflows/deploy.yml  Builds and deploys to GitHub Pages
@@ -358,6 +375,7 @@ GitHub Actions**.
 
 ## Changelog
 
+- **v0.13** - Optimization: adaptive resolution, reversed depth buffer, baked shader noise, one shadow map per frame, half the ground memory, about 15 % faster tile building. In a software renderer (no GPU at hand) frames took 35-55 % less time in seven test scenes; the look is unchanged.
 - **v0.12** - Trees and landforms studied from Still Life: 16 more plants, umbrella crowns, buttresses, lianas and snags; 22 more biomes (85); bedrock bands, playas, painted hills, river bluffs, flooded land; regional rock colors. Fixed: streaks and blocks on the ground far from the origin.
 - **v0.11** - 50 more kinds of animals (87 in all), with new bodies (running birds, turtles, sharks, tortoises), coats and voices; more herds at a time.
 - **v0.10** - Wildlife: 37 kinds of animals by habitat and continent; bird and animal calls (synthesized); birds perch on trees, rest and nest.
