@@ -26,7 +26,13 @@ export const atmo = {
 
 /** GLSL helpers available in all patched fragment shaders. */
 export const GLSL_NOISE = /* glsl */ `
-float vgHash(vec2 p) { p = fract(p * vec2(123.34, 456.21)); p += dot(p, p + 45.32); return fract(p.x * p.y); }
+// The lattice wraps every 1024 cells: far from the origin 32-bit floats have no digits left
+// after the point, and an unwrapped hash degenerates into streaks and blocks.
+float vgHash(vec2 p) {
+  vec3 q = fract(mod(p, 1024.0).xyx * vec3(0.1031, 0.1031, 0.1057));
+  q += dot(q, q.yzx + 33.33);
+  return fract((q.x + q.y) * q.z);
+}
 float vgNoise(vec2 p) {
   vec2 i = floor(p), f = fract(p);
   vec2 u = f * f * (3.0 - 2.0 * f);
