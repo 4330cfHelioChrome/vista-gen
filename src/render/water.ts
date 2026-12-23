@@ -68,8 +68,10 @@ vec2 vgRippleSlope(vec2 coord, vec2 flowDir, bool flowing, float influence) {
 
 /** Ocean swell: a sum of Gerstner waves around the wind direction, plus surf near the shore. */
 const GLSL_SEA = /* glsl */ `
-uniform sampler2D uSeabed; uniform vec4 uSeabedRect; uniform vec2 uWind; uniform float uSeaState;
+uniform sampler2D uSeabed; uniform vec4 uSeabedRect; uniform float uSeaState;
 const int VG_WAVES = 8;
+/** Per wave: direction, length (m), phase (see swell()). */
+uniform vec4 uWaves[VG_WAVES];
 const float VG_STEEP = 1.5;
 float vgSeaDepth(vec2 p) {
   if (uSeabedRect.w < 0.5) return 60.0;
@@ -81,13 +83,6 @@ float vgSeaDepth(vec2 p) {
 vec2 vgSeabedGrad(vec2 p) {
   float e = 10.0;
   return vec2(vgSeaDepth(p + vec2(e, 0.0)) - vgSeaDepth(p - vec2(e, 0.0)), vgSeaDepth(p + vec2(0.0, e)) - vgSeaDepth(p - vec2(0.0, e))) / (2.0 * e);
-}
-void vgWave(int i, out float L, out vec2 D, out float ph) {
-  float fi = float(i);
-  L = 58.0 * pow(0.73, fi);
-  float a = atan(uWind.y, uWind.x) + (fract(fi * 0.618034 + 0.31) - 0.5) * 2.4;
-  D = vec2(cos(a), sin(a));
-  ph = fi * 2.39996;
 }
 /** Local sea state: wave groups and calmer / rougher regions. */
 float vgSwell(vec2 p) {
@@ -119,8 +114,7 @@ const SEA_VERTEX = /* glsl */ `
     float swell = vgSwell(p);
     vec3 disp = vec3(0.0);
     for (int i = 0; i < VG_WAVES; i++) {
-      float L, ph; vec2 D;
-      vgWave(i, L, D, ph);
+      vec2 D = uWaves[i].xy; float L = uWaves[i].z, ph = uWaves[i].w;
       float k = 6.2831853 / L, w = sqrt(9.81 * k);
       float A = vgWaveAmp(L, depth, swell);
       float th = k * dot(D, p) - w * uTime + ph;
@@ -141,12 +135,12 @@ const NORMAL_SEA = /* glsl */ `
   vec2 p = vBaseXZ;
   float dist = length(vWorldPos - cameraPosition);
   vgDepth = max(vgSeaDepth(p), 0.0);
-  float swell = vgSwell(p);
+  float swell = dist < uWaves[0].z * 140.0 ? vgSwell(p) : 0.0;
   vec3 n = vec3(0.0, 1.0, 0.0);
   float jac = 1.0;
   for (int i = 0; i < VG_WAVES; i++) {
-    float L, ph; vec2 D;
-    vgWave(i, L, D, ph);
+    vec2 D = uWaves[i].xy; float L = uWaves[i].z, ph = uWaves[i].w;
+    if (dist > L * 140.0) break; // this wave and all shorter ones are too far away to see
     float k = 6.2831853 / L, w = sqrt(9.81 * k);
     float A = vgWaveAmp(L, vgDepth, swell) * (1.0 - smoothstep(L * 30.0, L * 140.0, dist));
     float th = k * dot(D, p) - w * uTime + ph;
@@ -154,22 +148,26 @@ const NORMAL_SEA = /* glsl */ `
     n.y -= VG_STEEP * k * A * sin(th);
     jac -= VG_STEEP * k * A * sin(th);
   }
-  float sa, dc;
-  float crest = vgSurf(p, vgDepth, sa, dc);
-  vec2 dg = vgSeabedGrad(p);
-  n.xz -= dc * sa * dg * (1.0 - smoothstep(300.0, 1500.0, dist));
+  // The surf exists only in shallow water.
+  float sa = 0.0, dc = 0.0, crest = 0.0;
+  if (dist < 4000.0 && vgDepth < 14.0) {
+    crest = vgSurf(p, vgDepth, sa, dc);
+    if (dist < 1500.0) n.xz -= dc * sa * vgSeabedGrad(p) * (1.0 - smoothstep(300.0, 1500.0, dist));
+  }
   // Photon ripples (still water, influence ~0.04 scaled with the sea state).
   float rk = 1.0 - smoothstep(25.0, 300.0, dist);
   if (rk > 0.0) n.xz -= vgRippleSlope(p, vec2(0.0), false, 0.06 * uSeaState) * rk;
   vgWN = normalize(n);
 
   // Foam: breaking crests (where the Gerstner surface pinches), surf and the swash line.
+  if (dist < 4000.0 && (jac < 0.62 || vgDepth < 7.0)) {
   float bubbles = vgFbm(p * 0.6 + vec2(uTime * 0.15, -uTime * 0.1));
   float streaks = vgFbm(p * vec2(0.08, 0.25) + uTime * 0.03);
   float crestFoam = smoothstep(0.62, 0.3, jac) * smoothstep(0.35, 0.7, bubbles + streaks * 0.3);
   float surfFoam = smoothstep(0.45, 0.9, crest) * (1.0 - smoothstep(1.5, 7.0, vgDepth)) * smoothstep(0.1, 0.6, vgDepth) * smoothstep(0.3, 0.6, bubbles);
   float swash = (1.0 - smoothstep(0.0, 0.7 + 0.4 * sin(uTime * 0.8 + p.x * 0.03), vgDepth)) * smoothstep(0.3, 0.55, bubbles);
   vgFoam = clamp(crestFoam * 0.8 + surfFoam + swash * 0.9, 0.0, 1.0) * (1.0 - smoothstep(1500.0, 4000.0, dist));
+  }
   vgAbs = VG_SEA_ABSORPTION;
 }
 `;
@@ -196,12 +194,10 @@ const NORMAL_INLAND = /* glsl */ `
       float w0 = 1.0 - abs(1.0 - 2.0 * ph0);
       vec2 q0 = toFlow * (p - vWaterData.xy * ph0 * cycle) * vec2(0.35, 1.4);
       vec2 q1 = toFlow * (p - vWaterData.xy * ph1 * cycle) * vec2(0.35, 1.4) + 13.7;
-      float e = 0.15;
-      float h0 = mix(vgFbm(q1), vgFbm(q0), w0);
-      float hx = mix(vgFbm(q1 + toFlow * vec2(e, 0.0) * vec2(0.35, 1.4)), vgFbm(q0 + toFlow * vec2(e, 0.0) * vec2(0.35, 1.4)), w0);
-      float hz = mix(vgFbm(q1 + toFlow * vec2(0.0, e) * vec2(0.35, 1.4)), vgFbm(q0 + toFlow * vec2(0.0, e) * vec2(0.35, 1.4)), w0);
+      vec3 hd = mix(vgFbmD(q1, 0.9), vgFbmD(q0, 0.9), w0);
+      float h0 = hd.x;
       float turb = clamp(speed / 3.0, 0.15, 1.0);
-      n.xz -= vec2(hx - h0, hz - h0) / e * 0.35 * turb * rk;
+      n.xz -= (hd.yz * vec2(0.35, 1.4)) * toFlow * 0.35 * turb * rk; // gradient turned back from flow to world space
       // Foam streaks in fast water, and along the banks.
       foam = smoothstep(0.66 - 0.12 * turb, 0.85, h0) * smoothstep(1.2, 3.5, speed);
       foam += (1.0 - smoothstep(0.1, 0.6, vgDepth)) * smoothstep(0.5, 0.75, h0) * 0.45;
@@ -352,6 +348,14 @@ class SeabedField {
   }
 }
 
+/** The ocean swell: eight wave trains fanned around the wind, long to short. */
+function swell(windX: number, windZ: number): THREE.Vector4[] {
+  return Array.from({ length: 8 }, (_, i) => {
+    const a = Math.atan2(windZ, windX) + (((i * 0.618034 + 0.31) % 1) - 0.5) * 2.4;
+    return new THREE.Vector4(Math.cos(a), Math.sin(a), 58 * 0.73 ** i, i * 2.39996);
+  });
+}
+
 export class Water {
   readonly mesh: THREE.Mesh;
   /** Open sea. */
@@ -362,7 +366,7 @@ export class Water {
   readonly uniforms = {
     uSeabed: { value: null as THREE.Texture | null },
     uSeabedRect: { value: new THREE.Vector4() },
-    uWind: { value: new THREE.Vector2(0.8, 0.6) },
+    uWaves: { value: swell(0.8, 0.6) },
     uSeaState: { value: 1.0 },
   };
 
