@@ -35,6 +35,9 @@ realistic terrain. It can also load **real places on Earth**.
 - **Karst towers** (Ha Long Bay-style on coasts, buttes inland), **volcanoes** with craters (some
   form volcanic islands), **lakes with islands**, **rivers** that are rarer but carve valleys
   even through high ground (water above sea level), **dunes**, **mesas**, **swamp ponds**.
+- **Cliffs** (karst, mesas, gorges) have a scree foot, a steep wall with ledges and a rounded top. Their
+  rock is textured from three sides, with bedding layers and joints, so nothing is stretched, and the
+  triangles follow the cliff edge instead of cutting it into saw teeth.
 - **Bedrock bands** (taiga shield, highlands): long, broken ribs of bare rock with low steps; soil, trees
   and pools lie between them. **Playas**: dead level pans of clay and salt in dry basins. **Painted
   hills**: rounded, banded clay mounds. **River bluffs**: in dry country rivers run in stepped valleys
@@ -206,7 +209,7 @@ realistic terrain. It can also load **real places on Earth**.
 - **Shadows**: at most one shadow map is redrawn per frame. Outer cascades skip near trees whose
   shadows can't reach them, and trees outside the view are kept only if they shade something in it.
 - **Memory**: ground vertices take half the space (8-bit colors, 16-bit normals), and all tiles
-  share one index buffer.
+  without cliffs share one index buffer.
 
 ### Water (based on Photon Shaders)
 - **Ocean waves**: a sum of Gerstner waves around a wind direction moves the sea surface
@@ -375,6 +378,7 @@ GitHub Actions**.
 
 ## Changelog
 
+- **v0.14** - Natural cliffs: neighboring karst towers no longer meet in sheer breaks, walls get scree, ledges and rounded tops, mountain gorges slope down to the river, rock is textured from the side with layers and joints, no more saw-tooth edges. The shape of karst and river valleys changes for every seed.
 - **v0.13** - Optimization: adaptive resolution, reversed depth buffer, baked shader noise, one shadow map per frame, half the ground memory, about 15 % faster tile building. In a software renderer (no GPU at hand) frames took roughly 40-55 % less time in eight test scenes; the look is unchanged.
 - **v0.12** - Trees and landforms studied from Still Life: 16 more plants, umbrella crowns, buttresses, lianas and snags; 22 more biomes (85); bedrock bands, playas, painted hills, river bluffs, flooded land; regional rock colors. Fixed: streaks and blocks on the ground far from the origin.
 - **v0.11** - 50 more kinds of animals (87 in all), with new bodies (running birds, turtles, sharks, tortoises), coats and voices; more herds at a time.
