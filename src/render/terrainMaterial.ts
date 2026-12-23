@@ -1,5 +1,5 @@
 import * as THREE from 'three';
-import { patchMaterial } from './atmosphere.ts';
+import { GLSL_DROP_RINGS, patchMaterial } from './atmosphere.ts';
 
 /**
  * Terrain shading. Per-vertex biome colors come from the worker; the fragment
@@ -30,6 +30,7 @@ export function createTerrainMaterial(): THREE.MeshStandardMaterial {
       }`,
     fragmentHeader: /* glsl */ `varying vec3 vGround; varying vec3 vRock; varying vec4 vParams; varying vec3 vNormalW; varying float vInlandLevel;
       varying vec4 vPatch; varying vec3 vFoliage;
+      ${GLSL_DROP_RINGS}
       // Rock is textured from three sides (triplanar): a pattern laid on from above would be
       // stretched into long streaks on cliffs.
       vec3 vgSides(vec3 n) { vec3 w = n * n; w *= w; return w / (w.x + w.y + w.z); }
@@ -95,9 +96,22 @@ export function createTerrainMaterial(): THREE.MeshStandardMaterial {
       }
       vec3 vgCol = mix(vgG, vgR, vgRockMix);
       float vgSnow = smoothstep(0.3, 0.6, vParams.y + (vgN1 - 0.5) * 0.6) * (1.0 - smoothstep(0.4, 0.62, vgSlope));
+      // Snow that fell just now: first in patches, not on steep rock and not under water.
+      float vgFresh = 0.0;
+      if (uSnowCover > 0.0) vgFresh = smoothstep(0.25, 0.65, uSnowCover * 1.15 + (vgN2 - 0.5) * 0.5 + (vgN1 - 0.5) * 0.4)
+        * (1.0 - smoothstep(0.3, 0.55, vgSlope + (vgN1 - 0.5) * 0.15)) * smoothstep(0.0, 0.3, vWorldPos.y - max(0.0, vInlandLevel));
+      // Rain: dark, shiny ground, and puddles where it is level.
+      float vgWetness = uWet * (1.0 - max(vgSnow, vgFresh));
+      float vgPuddle = 0.0;
+      if (vgWetness > 0.0) {
+        vgCol *= 1.0 - 0.42 * vgWetness;
+        if (vgD < 400.0) vgPuddle = smoothstep(0.985, 0.998, vgN.y) * smoothstep(0.56, 0.6, vgN1 * 0.7 + vgN2 * 0.3 + (vgWetness - 1.0) * 0.2) * (1.0 - smoothstep(150.0, 400.0, vgD));
+        vgCol *= 1.0 - 0.45 * vgPuddle;
+      }
+      vgCol = mix(vgCol, vec3(0.86, 0.89, 0.94) * (0.92 + 0.08 * vgN2), vgFresh);
       vgCol = mix(vgCol, vec3(0.86, 0.89, 0.94) * (0.92 + 0.08 * vgN2), vgSnow);
       float vgCanopy = vParams.x * smoothstep(uFloraDist * 0.55, uFloraDist, vgD) * (1.0 - vgSnow) * (1.0 - vgRockMix);
-      if (vgCanopy > 0.0) vgCol = mix(vgCol, vFoliage * 0.55 * (0.55 + 0.9 * vgFbm(vgP * 0.025)), vgCanopy * 0.92);
+      if (vgCanopy > 0.0) vgCol = mix(vgCol, mix(vFoliage, vec3(0.8, 0.84, 0.9), uSnowCover * 0.45) * 0.55 * (0.55 + 0.9 * vgFbm(vgP * 0.025)), vgCanopy * 0.92);
       // Wet sand just above the waterline, and animated foam where waves meet the shore.
       float vgY = vWorldPos.y;
       vgCol *= mix(1.0, 0.62, (1.0 - smoothstep(0.0, 2.2, vgY)) * step(-0.2, vgY) * (1.0 - vgSnow));
@@ -145,9 +159,12 @@ export function createTerrainMaterial(): THREE.MeshStandardMaterial {
           vgGr += (r - vgNw * dot(r, vgNw)) * rocky;
         }
         vec3 vgB = normalize(vgNw - vgGr);
+        vgB = normalize(mix(vgB, vec3(0.0, 1.0, 0.0), vgPuddle));
+        if (vgPuddle > 0.0 && uRain > 0.0 && vgBd < 60.0) vgB.xz += vgDropRings(vWorldPos.xz) * vgPuddle * (1.0 - smoothstep(20.0, 60.0, vgBd));
+        vgB = normalize(vgB);
         normal = normalize((viewMatrix * vec4(vgB, 0.0)).xyz);
       }
     `,
-    roughnessFragment: /* glsl */ `roughnessFactor = mix(roughnessFactor, 0.55, vgSnow);`,
+    roughnessFragment: /* glsl */ `roughnessFactor = mix(roughnessFactor, 0.55, vgSnow); roughnessFactor = mix(mix(roughnessFactor, 0.72, vgWetness), 0.06, vgPuddle);`,
   });
 }
