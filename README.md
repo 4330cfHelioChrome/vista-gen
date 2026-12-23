@@ -35,26 +35,36 @@ realistic terrain. It can also load **real places on Earth**.
 - **Karst towers** (Ha Long Bay-style on coasts, buttes inland), **volcanoes** with craters (some
   form volcanic islands), **lakes with islands**, **rivers** that are rarer but carve valleys
   even through high ground (water above sea level), **dunes**, **mesas**, **swamp ponds**.
+- **Bedrock bands** (taiga shield, highlands): long, broken ribs of bare rock with low steps; soil, trees
+  and pools lie between them. **Playas**: dead level pans of clay and salt in dry basins. **Painted
+  hills**: rounded, banded clay mounds. **River bluffs**: in dry country rivers run in stepped valleys
+  with terracotta cliffs. **Flooded land**: sheets of shallow water full of islets.
+- **Regional bedrock**: whole ranges are gray, red granite, pale limestone or dark schist. Pale sand
+  lies at the foot of desert mountains; seagrass and coral patches cover warm shallows.
 - **Large climate regions** (~50 km), so biomes are big and coherent.
 
 ### Biomes (inspired by Still Life)
-- **63 biomes**, picked by temperature, moisture and a slow *variant* noise, so one climate
+- **85 biomes**, picked by temperature, moisture and a slow *variant* noise, so one climate
   region can hold different sub-biomes (Still Life-style regional variants):
   - *Polar*: ice sheet, polar desert, frozen tundra, lush tundra (red shrubs), wooded tundra,
-    snowy taiga, frozen taiga, snowy birch grove.
+    snowy taiga, frozen taiga, snowy birch grove, arctic wetlands.
   - *Boreal*: evergreen taiga, larch taiga (golden larches), pine taiga, muskeg, bog (red-brown
-    peat and heather), cold steppe, aspen parkland, highland moor, cold desert, shrub steppe.
+    peat and heather), cold steppe, aspen parkland, highland moor, cold desert, shrub steppe,
+    taiga shield, alpine heath, scorched taiga (snags and fireweed), old-growth taiga, mire.
   - *Temperate*: spruce-fir forest, coniferous woodlands, birch forest, mixed wood forest,
     temperate forest, old-growth forest, autumn maple forest, temperate rainforest, redwood
     grove, montane meadow, flower fields, prairie (yellow grass), wooded prairie, lush plains,
     fen, temperate marsh, cherry grove, pine woods, warm temperate woodlands, humid subtropical
-    woods, bayou (bald cypresses), swamp.
-  - *Mediterranean*: forest, shrubland, steppe.
+    woods, bayou (bald cypresses), swamp, pale hollow, floodplain, azalea woods, black pine
+    highlands, sagebrush basin, pinelands.
+  - *Mediterranean*: forest, shrubland, steppe, highlands.
   - *Tropical*: savanna, wooded savanna, baobab savanna, tropical dry forest, thorn forest,
     humid savanna, monsoon forest, bamboo forest, tropical rainforest, old-growth rainforest,
-    jungle hills, mangrove swamp.
+    jungle hills, mangrove swamp, mopane woodland, flooded savanna, tropical deciduous
+    forest, flooded rainforest.
   - *Arid*: desert, dune sea, Joshua tree desert, yucca scrubland, salt flats, badlands, wooded
-    badlands, red rock canyons.
+    badlands, red rock canyons, playa desert, painted desert, blooming desert, oasis, cactus
+    savanna.
 - **Every biome has its own look**: its own grass color, its own **foliage color** (the same
   oak is deep green in a rainforest, olive in dry woods, orange in an autumn forest), **ground
   patches** (podzol, coarse dirt, peat, moss, needle and leaf litter, red earth) and its own
@@ -143,20 +153,27 @@ realistic terrain. It can also load **real places on Earth**.
   sound), and echo a little. Browsers allow sound only after the first click or key press.
 
 ### Trees (procedural)
-- **41 plant species grown by an algorithm** (`src/render/treeGen.ts`), not hand-made meshes:
+- **57 plant species grown by an algorithm** (`src/render/treeGen.ts`), not hand-made meshes:
   spruce, fir, Douglas fir, Scots pine, ponderosa pine, larch, redwood, cedar, cypress, bald
   cypress, snowy spruce, oak, old oak, beech, birch, aspen, maple, linden, willow, live oak,
   olive, cherry, acacia, baobab, palm, kapok, mahogany, mangrove, bamboo, Joshua tree, dead
-  tree, bush, juniper, fern, reeds, heather, fallen log, cactus, boulder, yucca, dry bush.
+  tree, bush, juniper, fern, reeds, heather, fallen log, cactus, boulder, yucca, dry bush,
+  old spruce, slash pine, black pine, pale oak, banyan, Brazil nut, teak, pink trumpet tree, balsa,
+  gumbo limbo, marula, mopane, thicket, sagebrush, azalea, water lilies.
   - Conifers: a wandering stem with whorls of drooping, jagged needle tiers.
   - Broadleaf trees: a trunk that forks or keeps a leader, branches in golden-angle order that
     bend under gravity and fork again, leaf clumps at the tips with crown-shaped shading.
+  - Umbrella trees (acacia, kapok, Brazil nut, balsa, black pine...): a bare, often bent stem whose
+    limbs run outward, turn up and each carry a separate flat crown.
+  - Old trees have buttresses or root flares, dead branch stubs on bare stems and hanging lianas;
+    banyans drop air roots; palms may have two or three stems; dead trees are forked snags, conifer
+    poles, broken stumps or white birches.
   - Palms, bamboo, ferns, reeds, cacti and rocks have their own growth rules.
 - **No two trees look the same**: 6 grown variants per species, and every placed tree has its
   own height, width, rotation, lean (downhill on slopes) and leaf tint.
 - **Natural placement**: a stand-density noise forms groves and clearings; each species grows
   in clumps; trees are smaller at forest edges and near the tree line; undergrowth thickens at
-  stand edges; reeds grow along wet banks.
+  stand edges; reeds grow along wet banks, water lilies float on still water.
 - **Three detail rings**: full models with shadows within ~140 m, lighter models without
   shadows up to ~360 m, then a trunk + crown solid shaped like the species (~20 triangles);
   beyond, distant forests are low-poly impostors that keep each species' crown color. The
@@ -281,6 +298,7 @@ public/earth/land.png      World map of sea / coast / inland
 tests/earth.test.ts        Tests for Real Earth
 tests/birds.test.ts        Tests for bird habitats, models, flight, perching and nests
 tests/animals.test.ts      Tests for animal habitats, models, movement and all calls
+tests/landscape.test.ts    Tests for plant models, traits, biomes, playas, rivers and water plants
 docs/superpowers/          Design and plan of Real Earth
 public/favicon.svg         Site icon: a 'V' drawn as contour lines with a sun (copied as-is by Vite)
 .github/workflows/deploy.yml  Builds and deploys to GitHub Pages
@@ -340,6 +358,7 @@ GitHub Actions**.
 
 ## Changelog
 
+- **v0.12** - Trees and landforms studied from Still Life: 16 more plants, umbrella crowns, buttresses, lianas and snags; 22 more biomes (85); bedrock bands, playas, painted hills, river bluffs, flooded land; regional rock colors. Fixed: streaks and blocks on the ground far from the origin.
 - **v0.11** - 50 more kinds of animals (87 in all), with new bodies (running birds, turtles, sharks, tortoises), coats and voices; more herds at a time.
 - **v0.10** - Wildlife: 37 kinds of animals by habitat and continent; bird and animal calls (synthesized); birds perch on trees, rest and nest.
 - **v0.9** - Birds: 17 kinds that live in fitting habitats and fly in their own ways.
