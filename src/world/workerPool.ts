@@ -1,6 +1,6 @@
-import type { TileData, TileRequest } from './tileBuilder.ts';
+import type { TileMesh, TileRequest } from './tileBuilder.ts';
 
-interface Job { id: number; req: TileRequest; priority: number; resolve: (d: TileData) => void; cancelled: boolean }
+interface Job { id: number; req: TileRequest; priority: number; resolve: (d: TileMesh) => void; cancelled: boolean }
 
 /**
  * A small pool of Web Workers. Jobs wait in a priority queue (closest tiles first)
@@ -18,7 +18,7 @@ export class WorkerPool {
   constructor(count = Math.max(2, Math.min(6, (navigator.hardwareConcurrency || 4) - 1))) {
     for (let i = 0; i < count; i++) {
       const w = new Worker(new URL('./tile.worker.ts', import.meta.url), { type: 'module' });
-      w.onmessage = (e: MessageEvent<{ id: number; data: TileData }>) => {
+      w.onmessage = (e: MessageEvent<{ id: number; data: TileMesh }>) => {
         const job = this.running.get(e.data.id);
         this.running.delete(e.data.id);
         this.load.set(w, this.load.get(w)! - 1);
@@ -33,9 +33,9 @@ export class WorkerPool {
   get size(): number { return this.workers.length; }
   get busy(): number { return this.running.size + this.queue.length; }
 
-  submit(req: TileRequest, priority: number): { promise: Promise<TileData>; job: Job } {
+  submit(req: TileRequest, priority: number): { promise: Promise<TileMesh>; job: Job } {
     let job!: Job;
-    const promise = new Promise<TileData>((resolve) => {
+    const promise = new Promise<TileMesh>((resolve) => {
       job = { id: this.nextId++, req, priority, resolve, cancelled: false };
     });
     this.queue.push(job);
