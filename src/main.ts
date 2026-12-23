@@ -28,6 +28,7 @@ import { Precipitation, DROPS } from './render/precipitation.ts';
 import { WEATHERS, Weather, celsius, type Look } from './world/weather.ts';
 import { SkySystem } from './render/sky.ts';
 import { AutoResolution } from './render/autoResolution.ts';
+import { WorldMap } from './ui/worldMap.ts';
 import { FlyControls } from './controls/flyControls.ts';
 
 const $ = <T extends HTMLElement>(id: string) => document.getElementById(id) as T;
@@ -361,9 +362,16 @@ function toast(msg: string, ms = 1800): void {
 }
 const exag = () => Number($<HTMLSelectElement>('exag').value) || 1;
 $<HTMLSelectElement>('world').onchange = (e) => {
-  if ((e.target as HTMLSelectElement).value === 'earth') setEarth(lastPlace, exag());
+  if ((e.target as HTMLSelectElement).value === 'earth') openMap();
   else setSeed(seedText);
 };
+/** Choose a real place on the world map. Closing it changes nothing. */
+const worldMap = new WorldMap(new URL('earth/', document.baseURI).href, (at) => { setEarth(at, exag()); }, showWorldRows);
+function openMap(): void {
+  const p = camera.position;
+  worldMap.open(earth ? { ...earth.geo(p.x, p.z), yaw: controls.yaw } : null);
+}
+$('open-map').onclick = openMap;
 function goToCoords(): void {
   const at = parsePlace($<HTMLInputElement>('coords').value);
   if (at) setEarth(at, exag());
@@ -661,7 +669,7 @@ function frame(): void {
   csm?.update();
   scheduleShadows();
 
-  if (!veilUntil) {
+  if (!veilUntil && !worldMap.isOpen) {
     if (autoRes.frame(real * 1000)) pixelRatio();
     composer.render(); // while the view is covered, leave the machine to the tile workers
   }
@@ -693,4 +701,4 @@ function frame(): void {
 requestAnimationFrame(frame);
 
 // Debug hook for automated screenshots.
-Object.assign(window, { __vista: { camera, controls, sky, terrain, world: () => world, setSeed, setEarth, PLACES, setYear, setGrowing, atmo, renderer, scene, autoRes, bloom, grass, impostors, birds, animals, sound, wild: wildWorld, weather, precipitation } });
+Object.assign(window, { __vista: { camera, controls, sky, terrain, world: () => world, setSeed, setEarth, PLACES, setYear, setGrowing, atmo, renderer, scene, autoRes, bloom, grass, impostors, birds, animals, sound, wild: wildWorld, weather, precipitation, worldMap } });
