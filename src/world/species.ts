@@ -19,6 +19,11 @@ export const Sp = {
   DeadTree: 30,
   // Low plants and rocks
   Bush: 31, Juniper: 32, Fern: 33, Reed: 34, Heather: 35, Log: 36, Cactus: 37, Boulder: 38, Yucca: 39, DryBush: 40,
+  // More trees (new species go at the end: the number seeds the models)
+  OldSpruce: 41, SlashPine: 42, BlackPine: 43, PaleOak: 44, Banyan: 45, BrazilNut: 46, Teak: 47,
+  TrumpetTree: 48, Balsa: 49, GumboLimbo: 50, Marula: 51, Mopane: 52,
+  // More low plants
+  Thicket: 53, Sagebrush: 54, Azalea: 55, WaterLily: 56,
 } as const;
 export type Sp = (typeof Sp)[keyof typeof Sp];
 
@@ -82,6 +87,22 @@ export const SPECIES: Species[] = [
   { name: 'Boulder', kind: 'rock', leaf: 0x000000, tint: 0, impostor: -1, height: 2 },
   { name: 'Yucca', kind: 'low', leaf: 0x7a8a5a, tint: 0.2, impostor: -1, height: 1.2 },
   { name: 'Dry bush', kind: 'low', leaf: 0x8a7a4a, tint: 0.5, impostor: -1, height: 1 },
+  { name: 'Old spruce', kind: 'tree', conifer: true, leaf: 0x2a4630, tint: 0.2, impostor: 1, height: 36 },
+  { name: 'Slash pine', kind: 'tree', conifer: true, leaf: 0x4c6e34, tint: 0.3, impostor: 1, height: 22 },
+  { name: 'Black pine', kind: 'tree', conifer: true, leaf: 0x2f4a30, tint: 0.2, impostor: 3, height: 15 },
+  { name: 'Pale oak', kind: 'tree', leaf: 0x7c8470, tint: 0.3, impostor: 2, height: 13 },
+  { name: 'Banyan', kind: 'tree', leaf: 0x3c6a28, tint: 0.7, impostor: 3, height: 17 },
+  { name: 'Brazil nut', kind: 'tree', leaf: 0x3e6e2a, tint: 0.7, impostor: 3, height: 44 },
+  { name: 'Teak', kind: 'tree', leaf: 0x5a8234, tint: 0.7, impostor: 5, height: 24 },
+  { name: 'Pink trumpet tree', kind: 'tree', leaf: 0xe07ab8, tint: 0.05, impostor: 2, height: 14 },
+  { name: 'Balsa', kind: 'tree', leaf: 0x5c8c38, tint: 0.6, impostor: 3, height: 16 },
+  { name: 'Gumbo limbo', kind: 'tree', leaf: 0x4e7a30, tint: 0.7, impostor: 3, height: 9 },
+  { name: 'Marula', kind: 'tree', leaf: 0x6a8034, tint: 0.7, impostor: 2, height: 11 },
+  { name: 'Mopane', kind: 'tree', leaf: 0x7a7c34, tint: 0.5, impostor: 3, height: 6 },
+  { name: 'Thicket', kind: 'low', leaf: 0x42642a, tint: 0.9, impostor: -1, height: 2 },
+  { name: 'Sagebrush', kind: 'low', leaf: 0x8c9678, tint: 0.2, impostor: -1, height: 0.9 },
+  { name: 'Azalea', kind: 'low', leaf: 0x3e6430, tint: 0.4, impostor: -1, height: 1.8 },
+  { name: 'Water lilies', kind: 'low', leaf: 0x4a7c34, tint: 0.4, impostor: -1, height: 0.2 },
 ];
 export const SPECIES_COUNT = SPECIES.length;
 /** Procedural variants per species (models are grown with different seeds). */
