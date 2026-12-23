@@ -120,11 +120,16 @@ realistic terrain. It can also load **real places on Earth**.
   for a seed. Parents sit on them and fly out and back; a nest vanishes when its tree dies.
 
 ### Wildlife
-- **37 kinds of land and sea animals**, by climate, moisture, relief, trees and water: reindeer, musk oxen
-  and polar bears in the cold; deer, boars, moose, bears and wolves in forests; bison and wild horses on
-  grassland; ibex on cliffs; elephants, giraffes, zebras and lions on savanna; camels and oryx in deserts;
-  tigers, tapirs and capybaras in jungles; hippos and crocodiles at warm water; seals and penguins on cold
-  shores; dolphins, orcas and humpback whales at sea.
+- **87 kinds of land and sea animals**, by climate, moisture, relief, trees and water:
+  - ice and tundra: polar bears, reindeer, musk oxen, arctic foxes and hares, walruses, seals, penguins
+  - mountains: ibex, chamois, mountain goats, bighorn sheep, yaks, snow leopards
+  - forests: deer (four kinds), moose, boars, bears, wolves, lynxes, giant pandas, raccoons, badgers, beavers
+  - grassland and steppe: bison, wild horses, saigas, pronghorns, coyotes, rheas, guanacos, giant anteaters
+  - savanna: elephants, giraffes, zebras, wildebeest, buffalo, impalas, ostriches, lions, cheetahs, leopards, hyenas, warthogs
+  - deserts: camels with one or two humps, oryx, onagers, fennec foxes, jackals
+  - jungles and warm water: gorillas, orangutans, tigers, jaguars, tapirs, water buffalo, hippos, crocodiles, capybaras
+  - Australia and New Zealand: kangaroos, emus, dingoes, wombats, cassowaries, kiwis (mostly at night)
+  - sea: dolphins, orcas, belugas, narwhals, humpback, blue and sperm whales, white sharks, sea turtles
 - **Real Earth** also checks the continent: kangaroos only in Australia, penguins only in the south, and so on.
 - Herds graze, browse, wander between tree trunks and stay off cliffs and out of deep water. Shy ones run when
   you come close. Steps match the speed; kangaroos and hares hop, dolphins leap, whales breathe and dive.
@@ -335,6 +340,7 @@ GitHub Actions**.
 
 ## Changelog
 
+- **v0.11** - 50 more kinds of animals (87 in all), with new bodies (running birds, turtles, sharks, tortoises), coats and voices; more herds at a time.
 - **v0.10** - Wildlife: 37 kinds of animals by habitat and continent; bird and animal calls (synthesized); birds perch on trees, rest and nest.
 - **v0.9** - Birds: 17 kinds that live in fitting habitats and fly in their own ways.
 - **v0.8** - Real Earth: real terrain, climate, sea and lakes for places worldwide, with landmarks,
