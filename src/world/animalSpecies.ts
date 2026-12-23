@@ -1,4 +1,4 @@
-import { clamp, smoothstep } from './noise.ts';
+import { clamp, lerp, smoothstep } from './noise.ts';
 import type { Habitat } from './birdSpecies.ts';
 
 /** Rough continents, so that real places get animals that live (or lived) there. */
@@ -134,7 +134,7 @@ export const ANIMALS: AnimalSpecies[] = [
   { name: 'Brown bear', gait: 'walk', voice: 'Bear', group: [1, 2], walk: 1.2, run: 11, shy: 0, eats: 'graze', wades: 0.8, climbs: 0.6, regions: ['NA', 'EU', 'AS'],
     suits: (h) => land(h) * band(h.t, 0.14, 0.24, 0.48, 0.58) * (0.4 + 0.4 * h.trees + 0.3 * h.lake) * 0.7,
     look: quad({ paw: true, h: 1.15, len: 1.55, deep: 0.42, wide: 0.34, hump: 0.13, neck: 0.36, up: 0.25, neckR: 0.25, head: 0.46, headR: 0.19, snout: 0.45, leg: 0.14, tail: 0.08, ear: 0.1, back: 0x523420, belly: 0x432b1b, headC: 0x64432b, face: 0x2a201a, legs: 0x3a261a }) },
-  { name: 'Wild boar', gait: 'walk', voice: 'Boar', group: [3, 8], walk: 1.1, run: 10, shy: 20, eats: 'graze', regions: ['EU', 'AS', 'AF'],
+  { name: 'Wild boar', gait: 'walk', voice: 'Boar', group: [3, 8], walk: 1.1, run: 10, shy: 20, eats: 'graze', regions: ['EU', 'AS'],
     suits: (h) => flat(h) * h.trees * band(h.t, 0.42, 0.5, 0.74, 0.84) * 0.8,
     look: quad({ h: 0.8, len: 1.05, deep: 0.27, wide: 0.18, hip: 0.9, neck: 0.2, up: 0, neckR: 0.2, head: 0.45, headR: 0.14, snout: 0.35, leg: 0.045, tail: 0.2, tailR: 0.012, ear: 0.1, mane: 0x2a221c, back: 0x44382e, belly: 0x4e4236, headC: 0x3c3128, face: 0x6a5248, legs: 0x2a2320 }) },
   { name: 'Red fox', gait: 'walk', voice: 'Fox', group: [1, 2], walk: 1.3, run: 11, zoom: 1.5, shy: 24, eats: 'meat', climbs: 0.6, regions: ['NA', 'EU', 'AS'],
@@ -172,13 +172,13 @@ export const ANIMALS: AnimalSpecies[] = [
     suits: (h) => flat(h) * smoothstep(0.55, 0.68, h.t) * band(h.m, 0.04, 0.1, 0.48, 0.6) * 0.8,
     look: quad({ paw: true, h: 1.05, len: 0.85, deep: 0.21, wide: 0.17, hip: 0.62, upright: true, neck: 0.25, up: 1.1, neckR: 0.08, head: 0.27, headR: 0.075, snout: 0.5, leg: 0.06, tail: 0.95, tailR: 0.075, ear: 0.17, back: 0xa8623a, belly: 0xe0c8a8, headC: 0xa8683f, legs: 0x9a5e3a }) },
   { name: 'Elephant', gait: 'walk', voice: 'Elephant', group: [3, 9], walk: 1.2, run: 6, shy: 0, eats: 'graze', wades: 1.5, regions: ['AF', 'AS'],
-    suits: (h) => flat(h) * smoothstep(0.78, 0.85, h.t) * band(h.m, 0.24, 0.32, 0.8, 1) * 0.9,
+    suits: (h) => flat(h) * smoothstep(0.78, 0.85, h.t) * band(h.m, 0.14, 0.26, 0.8, 1) * 0.9,
     look: quad({ paw: true, h: 3, len: 2.8, deep: 0.85, wide: 0.72, hip: 0.95, neck: 0.55, up: 0.35, neckR: 0.55, head: 0.85, headR: 0.46, snout: 0.55, leg: 0.24, tail: 1.1, tailR: 0.03, tuft: 0x2a2624, ear: 0.95, horns: 'tusks', horn: 0.95, trunk: true, back: 0x7e766e, belly: 0x746c64, headC: 0x7e766e, legs: 0x6e665f }) },
   { name: 'Giraffe', gait: 'walk', group: [2, 6], walk: 1.4, run: 12, shy: 14, eats: 'browse', regions: ['AF'],
     suits: (h) => flat(h) * smoothstep(0.78, 0.84, h.t) * band(h.m, 0.22, 0.3, 0.45, 0.56) * 0.9,
     look: quad({ h: 3, len: 1.75, deep: 0.45, wide: 0.32, hip: 0.86, neck: 2.2, up: 1.05, neckR: 0.19, head: 0.62, headR: 0.15, snout: 0.6, leg: 0.1, tail: 0.95, tailR: 0.02, tuft: 0x241a14, ear: 0.18, horns: 'knobs', horn: 0.18, mane: 0x7a4a26, pattern: 'patches', mark: 0x8a4c20, back: 0xe8d2a4, belly: 0xf0e2c4, headC: 0xd8b47c, legs: 0xc8a878 }) },
   { name: 'Zebra', gait: 'walk', voice: 'Zebra', group: [5, 14], walk: 1.2, run: 15, shy: 26, eats: 'graze', regions: ['AF'],
-    suits: (h) => flat(h) * smoothstep(0.76, 0.82, h.t) * band(h.m, 0.24, 0.3, 0.46, 0.56) * 1.2,
+    suits: (h) => flat(h) * smoothstep(0.76, 0.82, h.t) * band(h.m, 0.14, 0.26, 0.46, 0.56) * 1.2,
     look: quad({ h: 1.3, len: 1.4, deep: 0.33, wide: 0.24, neck: 0.62, up: 0.8, neckR: 0.17, head: 0.5, headR: 0.13, snout: 0.6, leg: 0.055, tail: 0.5, tailR: 0.025, tuft: 0x1a1816, ear: 0.16, mane: 0x1c1a18, pattern: 'stripes', mark: 0x161412, back: 0xf0ece4, belly: 0xf4f0ea, headC: 0xf0ece4, face: 0x1c1a18, legs: 0xf0ece4 }) },
   { name: 'Gazelle', gait: 'walk', group: [8, 20], walk: 1.1, run: 18, shy: 32, eats: 'graze', zoom: 1.15, regions: ['AF', 'AS'],
     suits: (h) => flat(h) * open(h) * smoothstep(0.74, 0.8, h.t) * band(h.m, 0.12, 0.2, 0.44, 0.52),
@@ -225,6 +225,10 @@ export interface Where { lat: number; region: Region }
 
 /** Pick a species for a place, like chooseBird. -1 = none. */
 export function chooseAnimal(h: Habitat, where: Where | null, present: ArrayLike<number>, r: number): number {
+  // The high plains of tropical Africa are as mild as Europe in summer, but have no winter: still savanna.
+  if (where?.region === 'AF' && Math.abs(where.lat) < 28) h = { ...h, t: h.t + 0.12 * band(h.t, 0.55, 0.66, 0.8, 0.9) };
+  // The warm grasslands of South America are home to animals that elsewhere keep to jungles and rivers.
+  if (where?.region === 'SA' && h.t > 0.6) h = { ...h, m: Math.max(h.m, lerp(h.m, 0.66, smoothstep(0.26, 0.4, h.m))), lake: Math.max(h.lake, 0.25) };
   const w = ANIMALS.map((a, i) => {
     if (where && ((a.regions && !a.regions.includes(where.region)) || (a.lat && !a.lat(where.lat)))) return 0;
     const s = a.suits(h) * (a.gait === 'leap' || a.gait === 'breach' || a.gait === 'haul' ? 1 : h.life ?? 1);
