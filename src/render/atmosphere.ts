@@ -1,6 +1,31 @@
 import * as THREE from 'three';
 
 /**
+ * Random lattice values for the shader noise, baked once: each texel holds the values of a
+ * cell's four corners, so one fetch replaces four hash computations. Interpolation stays in
+ * the shader (texture filtering is too coarse for smooth bump normals). Repeats every 256 cells.
+ */
+function noiseLattice(): THREE.DataTexture {
+  const N = 256, f = (v: number) => v - Math.floor(v);
+  const hash = (x: number, y: number) => {
+    let a = f(x * 0.1031), b = f(y * 0.1031), c = f(x * 0.1057);
+    const d = a * (b + 33.33) + b * (c + 33.33) + c * (a + 33.33);
+    a += d; b += d; c += d;
+    return Math.floor(f((a + b) * c) * 255.999);
+  };
+  const v = new Uint8Array(N * N);
+  for (let y = 0; y < N; y++) for (let x = 0; x < N; x++) v[y * N + x] = hash(x, y);
+  const px = new Uint8Array(N * N * 4);
+  for (let y = 0; y < N; y++) for (let x = 0; x < N; x++) {
+    const x1 = (x + 1) % N, y1 = (y + 1) % N;
+    px.set([v[y * N + x], v[y * N + x1], v[y1 * N + x], v[y1 * N + x1]], (y * N + x) * 4);
+  }
+  const t = new THREE.DataTexture(px, N, N, THREE.RGBAFormat); // no filtering: read with texelFetch
+  t.needsUpdate = true;
+  return t;
+}
+
+/**
  * Uniforms shared by every patched material. Updating `.value` here updates all of them.
  */
 export const atmo = {
@@ -22,10 +47,12 @@ export const atmo = {
   uGrassDist: { value: 170 },
   /** 0 = day, 1 = night. */
   uNight: { value: 0 },
+  uNoise: { value: noiseLattice() },
 };
 
 /** GLSL helpers available in all patched fragment shaders. */
 export const GLSL_NOISE = /* glsl */ `
+uniform highp sampler2D uNoise;
 // The lattice wraps every 1024 cells: far from the origin 32-bit floats have no digits left
 // after the point, and an unwrapped hash degenerates into streaks and blocks.
 float vgHash(vec2 p) {
@@ -34,13 +61,33 @@ float vgHash(vec2 p) {
   return fract((q.x + q.y) * q.z);
 }
 float vgNoise(vec2 p) {
-  vec2 i = floor(p), f = fract(p);
+  vec2 i = floor(p), f = p - i;
   vec2 u = f * f * (3.0 - 2.0 * f);
-  return mix(mix(vgHash(i), vgHash(i + vec2(1, 0)), u.x), mix(vgHash(i + vec2(0, 1)), vgHash(i + vec2(1, 1)), u.x), u.y);
+  vec4 c = texelFetch(uNoise, ivec2(i) & 255, 0);
+  vec2 m = mix(c.xz, c.yw, u.x);
+  return mix(m.x, m.y, u.y);
+}
+/** Noise with its analytic gradient: (value, d/dx, d/dy) from the same single fetch. */
+vec3 vgNoiseD(vec2 p) {
+  vec2 i = floor(p), f = p - i;
+  vec2 u = f * f * (3.0 - 2.0 * f), d = 6.0 * f * (1.0 - f);
+  vec4 c = texelFetch(uNoise, ivec2(i) & 255, 0);
+  float a = c.y - c.x, b = c.z - c.x, k = c.x - c.y - c.z + c.w;
+  return vec3(c.x + a * u.x + b * u.y + k * u.x * u.y, d * (vec2(a, b) + k * u.yx));
 }
 float vgFbm(vec2 p) {
   float s = 0.0, a = 0.5;
   for (int i = 0; i < 4; i++) { s += a * vgNoise(p); p = p * 2.03 + 17.1; a *= 0.5; }
+  return s;
+}
+/**
+ * vgFbm with its gradient, for bump normals: 4 fetches instead of the 12 of finite differences.
+ * "soft" (0..1) weakens the slopes of each finer octave, like the step of a finite difference does.
+ */
+vec3 vgFbmD(vec2 p, float soft) {
+  vec3 s = vec3(0.0);
+  float a = 0.5, g = 0.5;
+  for (int i = 0; i < 4; i++) { s += vgNoiseD(p) * vec3(a, g, g); p = p * 2.03 + 17.1; a *= 0.5; g *= 1.015 * soft; }
   return s;
 }
 `;
