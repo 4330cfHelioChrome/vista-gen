@@ -45,7 +45,9 @@ export function createTerrainMaterial(): THREE.MeshStandardMaterial {
         float vgPn = vgFbm(vgP * 0.09 + 7.3) * 0.7 + mix(0.47, vgFbm(vgP * 0.6 - 3.1), vgNear) * 0.3;
         float vgPt = 0.62 - vPatch.a * 0.3;
         float vgPm = smoothstep(vgPt - 0.025, vgPt + 0.025, vgPn);
-        vgG = mix(vgG, vPatch.rgb * (0.75 + 0.5 * vgN2), vgPm);
+        // Two materials with a clear edge inside each patch: bare soil and paler, stony ground.
+        vec3 vgPc = vPatch.rgb * mix(1.0, 1.55, smoothstep(0.5, 0.54, vgN1)) + vec3(0.012) * step(0.52, vgN1);
+        vgG = mix(vgG, vgPc * (0.75 + 0.5 * vgN2), vgPm);
       }
       vec3 vgR = vRock * (0.65 + 0.7 * vgFbm(vgP * 0.045 + vWorldPos.y * 0.03));
       float vgStrata = vParams.z * (1.0 - smoothstep(350.0, 700.0, vWorldPos.y));
@@ -54,7 +56,7 @@ export function createTerrainMaterial(): THREE.MeshStandardMaterial {
         vec3 vgS = mix(vec3(0.42, 0.12, 0.04), vec3(0.62, 0.30, 0.13), fract(vgBand * 0.37));
         vgS = mix(vgS, vec3(0.72, 0.55, 0.38), step(0.82, fract(vgBand * 0.23)));
         vgR = mix(vgR, vgS * (0.8 + 0.4 * vgN1), vgStrata);
-        vgG = mix(vgG, mix(vgG, vgS, 0.45), vgStrata * smoothstep(15.0, 60.0, vWorldPos.y));
+        vgG = mix(vgG, mix(vgG, vgS, 0.45 + 0.9 * clamp(vgStrata - 1.0, 0.0, 0.4)), min(vgStrata, 1.0) * smoothstep(15.0, 60.0, vWorldPos.y));
       }
       float vgSlope = 1.0 - vgN.y;
       float vgRockMix = smoothstep(0.2, 0.34, vgSlope + (vgN1 - 0.5) * 0.18);
