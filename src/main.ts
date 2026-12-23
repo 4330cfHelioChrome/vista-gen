@@ -12,7 +12,10 @@ import { BIOMES, biomeWeights } from './world/biomes.ts';
 import { Ecology, MAX_YEAR, START_YEAR, climateM, climateT, makeSite, makeState, stageName } from './world/ecology.ts';
 import { hashSeed, smoothstep } from './world/noise.ts';
 import type { Habitat } from './world/birdSpecies.ts';
-import { Birds, FLOCKS, type BirdWorld } from './render/birds.ts';
+import { Birds, FLOCKS } from './render/birds.ts';
+import { Animals, HERDS, type AnimalWorld } from './render/animals.ts';
+import { regionOf } from './world/animalSpecies.ts';
+import { Soundscape } from './audio/soundscape.ts';
 import { atmo } from './render/atmosphere.ts';
 import { createTerrainMaterial } from './render/terrainMaterial.ts';
 import { Terrain } from './render/terrain.ts';
@@ -117,6 +120,11 @@ remember(grass.material);
 const impostors = new Impostors();
 const birds = new Birds();
 remember(birds.material);
+remember(birds.nests.material);
+const animals = new Animals();
+animals.materials.forEach(remember);
+const sound = new Soundscape();
+birds.onCall = animals.onCall = (name, at) => sound.play(name, at);
 makeCSM('medium');
 setupCSM(terrainMat);
 setupCSM(vegetation.material);
@@ -124,9 +132,11 @@ setupCSM(water.material);
 setupCSM(water.inlandMaterial);
 setupCSM(grass.material);
 setupCSM(birds.material);
+setupCSM(birds.nests.material);
+animals.materials.forEach(setupCSM);
 
 const terrain = new Terrain(terrainMat, water.inlandMaterial, { vegetation, midVegetation, farVegetation, grass, flowers, impostors });
-scene.add(terrain.group, vegetation.group, midVegetation.group, farVegetation.group, grass.mesh, flowers.mesh, impostors.group, water.mesh, birds.group);
+scene.add(terrain.group, vegetation.group, midVegetation.group, farVegetation.group, grass.mesh, flowers.mesh, impostors.group, water.mesh, birds.group, animals.group);
 const sky = new SkySystem(renderer, scene);
 const controls = new FlyControls(camera, canvas);
 
@@ -184,7 +194,7 @@ function setSeed(text: string, keepPosition = false): void {
   worldVersion++;
   earth = null; visit++; arriving = false;
   terrain.setWorld(s, null);
-  birds.clear();
+  birds.clear(); animals.clear();
   showWorldRows();
   if (!keepPosition) findSpawn();
 }
@@ -216,7 +226,7 @@ async function setEarth(at: { lat: number; lon: number } | Place, exag: number, 
   controls.velocity.set(0, 0, 0);
   if (!keep) camera.position.set(0, 1e4, 0);
   terrain.setWorld(EARTH_SEED, cfg);
-  birds.clear();
+  birds.clear(); animals.clear();
   showWorldRows();
   $<HTMLSelectElement>('place').value = String(PLACES.findIndex((p) => p.lat === at.lat && p.lon === at.lon));
   $<HTMLInputElement>('coords').value = `${at.lat}, ${at.lon}`;
@@ -354,10 +364,16 @@ function applyQuality(q: string): void {
   resize();
   makeCSM(q);
   birds.maxFlocks = FLOCKS[q] ?? FLOCKS.medium;
+  animals.maxHerds = HERDS[q] ?? HERDS.medium;
   terrain.invalidate();
 }
 $<HTMLSelectElement>('quality').onchange = (e) => applyQuality((e.target as HTMLSelectElement).value);
 $<HTMLInputElement>('birds').onchange = (e) => { birds.enabled = (e.target as HTMLInputElement).checked; };
+$<HTMLInputElement>('animals').onchange = (e) => { animals.enabled = (e.target as HTMLInputElement).checked; };
+const volume = $<HTMLInputElement>('volume');
+let loudness = 0.6; // before muting
+volume.oninput = () => { sound.volume = Number(volume.value); if (sound.volume) loudness = sound.volume; };
+function mute(): void { sound.volume = sound.volume ? 0 : loudness; volume.value = String(sound.volume); toast(sound.volume ? 'Sound on' : 'Sound off'); }
 const clouds = $<HTMLInputElement>('clouds');
 const skyU = (sky.sky.material as THREE.ShaderMaterial).uniforms;
 clouds.value = String(skyU.cloudCoverage.value);
@@ -400,6 +416,7 @@ window.addEventListener('keydown', (e) => {
   if (e.code === 'KeyH') $('ui').classList.toggle('hidden');
   if (e.code === 'KeyP') screenshot();
   if (e.code === 'KeyG') setGrowing(!growing);
+  if (e.code === 'KeyM') mute();
 });
 
 function resize(): void {
@@ -483,10 +500,15 @@ function where(x: number, z: number): string {
 }
 const groundAt = (x: number, z: number) => world.height(x, z);
 
-// ---------------------------------------------------------------- birds
+// ---------------------------------------------------------------- birds and animals
 const near = makeSample(), birdZone: Zones = { sub: 0, alp: 0, scree: 0, snow: 0 };
-const birdWorld: BirdWorld = {
+const wildWorld: AnimalWorld = {
   surface(x, z) { world.sample(x, z, near); return Math.max(near.h, near.water, 0); },
+  depth(x, z) { world.sample(x, z, near); return Math.max(0, near.water - near.h, -near.h); },
+  trees: (x, z, r) => terrain.trees(x, z, r),
+  year: () => year,
+  time: () => atmo.uTime.value,
+  where(x, z) { if (!earth) return null; const g = earth.geo(x, z); return { lat: g.lat, region: regionOf(g.lat, g.lon) }; },
   habitat(x, z): Habitat {
     // Look around: water and relief within a few hundred meters.
     let wet = 0, fresh = 0, lo = Infinity, hi = -Infinity;
@@ -505,7 +527,8 @@ const birdWorld: BirdWorld = {
     return {
       t: s.t, m: s.m, alt: Number(meters(s.h)), sea, coast: wet > 0 && wet < 9 ? 1 : 0, lake: Math.min(1, fresh / 3),
       mountain: Math.max(smoothstep(130, 330, (hi - lo) / k), high),
-      trees: smoothstep(0.35, 0.6, s.m) * (1 - Math.min(1, high)) * (sea ? 0 : 1), night: atmo.uNight.value,
+      trees: smoothstep(0.35, 0.6, s.m) * (1 - Math.min(1, high)) * (sea ? 0 : 1) * smoothstep(15, 90, year), night: atmo.uNight.value,
+      life: smoothstep(3, 40, year),
     };
   },
 };
@@ -530,7 +553,11 @@ function frame(): void {
   atmo.uFloraDist.value = terrain.floraDistance;
   followEarth();
   water.update(camera, groundAt, worldVersion);
-  if (!arriving) birds.update(dt, p, controls.velocity, birdWorld, atmo.uNight.value, controls.yaw);
+  if (!arriving) {
+    birds.update(dt, p, controls.velocity, wildWorld, atmo.uNight.value, controls.yaw);
+    animals.update(dt, p, controls.velocity, wildWorld, controls.yaw);
+  }
+  sound.listen(p, camera.getWorldDirection(viewDir));
   sky.update(dt, camera, scene, csm);
   csm?.update();
   scheduleShadows();
@@ -555,11 +582,11 @@ function frame(): void {
       `${fps.toFixed(0)} fps · tiles ${terrain.tileCount}` + (terrain.loading ? ` (+${terrain.loading})` : '') +
       ` · cache ${terrain.cached}\n` +
       `trees ${vegetation.total + midVegetation.total + farVegetation.total} · far trees ${impostors.total} · grass ${grass.count} · flowers ${flowers.count}` +
-      (birds.total ? `\n${birds.total} birds: ${birds.names}` : '');
+      (birds.total ? `\n${birds.total} birds: ${birds.names}` : '') + (animals.total ? `\n${animals.total} animals: ${animals.names}` : '');
   }
   requestAnimationFrame(frame);
 }
 requestAnimationFrame(frame);
 
 // Debug hook for automated screenshots.
-Object.assign(window, { __vista: { camera, controls, sky, terrain, world: () => world, setSeed, setEarth, PLACES, setYear, setGrowing, atmo, renderer, scene, bloom, grass, impostors, birds } });
+Object.assign(window, { __vista: { camera, controls, sky, terrain, world: () => world, setSeed, setEarth, PLACES, setYear, setGrowing, atmo, renderer, scene, bloom, grass, impostors, birds, animals, sound, wild: wildWorld } });
