@@ -94,10 +94,11 @@ export function worley(x: number, z: number, seed: number, out: Cell): Cell {
     for (let i = -1; i <= 1; i++) {
       const cx = ix + i, cz = iz + j;
       const px = cx + 0.15 + 0.7 * hash2(cx, cz, seed), pz = cz + 0.15 + 0.7 * hash2(cx, cz, seed + 1);
-      const d = Math.hypot(px - x, pz - z);
+      const d = (px - x) * (px - x) + (pz - z) * (pz - z); // squared; Math.hypot is many times slower
       if (d < out.d) { out.d = d; out.cx = cx; out.cz = cz; out.px = px; out.pz = pz; }
     }
   }
+  out.d = Math.sqrt(out.d);
   return out;
 }
 
