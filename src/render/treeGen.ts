@@ -158,7 +158,12 @@ class Plant {
       const t = (h / 2 - yy) / h; // 0 tip .. 1 rim
       const k = `${x.toFixed(3)},${yy.toFixed(3)},${z.toFixed(3)}`;
       let f = cache.get(k);
-      if (!f) { f = [1 + (this.rnd() - 0.5) * 0.7 * t, this.rnd()]; cache.set(k, f); }
+      if (!f) {
+        // Every other rim point pulls in, so a tier reads as separate branches, not a lampshade.
+        const arm = Math.round(Math.atan2(x, z) / (6.28318 / segs)) & 1;
+        f = [1 + ((this.rnd() - 0.5) * 0.45 + (arm ? 0.24 : -0.3)) * t, this.rnd() * 0.7 + (arm ? 0.3 : 0)];
+        cache.set(k, f);
+      }
       pos.setXYZ(i, x * f[0], yy - droop * h * t * t * (0.6 + 0.8 * f[1]), z * f[0]);
     }
     g.rotateY(this.rnd() * 6.28);
@@ -192,6 +197,51 @@ class Plant {
       p = q;
     }
     return pts;
+  }
+
+  /**
+   * Root flare: `n` fins that run from the stem at height `h` out to `reach` on the ground.
+   * Thin and tall they are the buttresses of a rainforest giant, low and thick the root
+   * collar of an old oak.
+   */
+  roots(R: number, h: number, reach: number, n: number, thick: number): void {
+    if (this.lod) n = Math.ceil(n * 0.6);
+    const v: number[] = [];
+    const a0 = this.rnd() * 6.28;
+    for (let k = 0; k < n; k++) {
+      const a = a0 + (k + (this.rnd() - 0.5) * 0.5) / n * 6.283, L = reach * (0.75 + this.rnd() * 0.5), top = h * (0.7 + this.rnd() * 0.5);
+      const c = Math.cos(a), s = Math.sin(a);
+      const at = (d: number, y: number, w: number) => [c * d - s * w, y, s * d + c * w];
+      // Concave spine from the stem to the tip of the root, with a foot on either side.
+      const T = at(R * 0.6, top, 0), M = at(R + (L - R) * 0.3, top * 0.36, 0), E = at(L, -0.35, 0);
+      for (const w of [thick, -thick]) {
+        const B0 = at(R * 0.5, -0.35, w * 1.4), B1 = at(R + (L - R) * 0.4, -0.35, w);
+        const tris = [T, B0, M, B0, B1, M, M, B1, E];
+        for (let i = 0; i < tris.length; i += 3) v.push(...(w > 0 ? [tris[i], tris[i + 1], tris[i + 2]] : [tris[i], tris[i + 2], tris[i + 1]]).flat());
+      }
+    }
+    const g = new THREE.BufferGeometry();
+    g.setAttribute('position', new THREE.Float32BufferAttribute(v, 3));
+    this.add(g, () => new THREE.Color(0, 0, 0), 0);
+  }
+
+  /** Broken-off dead branches on a bare stem between two heights. */
+  stubs(y0: number, y1: number, n: number, len: number, R: number): void {
+    if (this.lod) return;
+    for (let k = 0; k < n; k++) {
+      const a = k * 2.39996 + this.rnd(), y = y0 + (y1 - y0) * (k + this.rnd()) / n;
+      const p = new THREE.Vector3(0, y, 0);
+      this.limb(p, p.clone().add(new THREE.Vector3(Math.cos(a), this.r(-0.25, 0.3), Math.sin(a)).multiplyScalar(R + len * this.r(0.5, 1))), 0.05, 0.015, 0, 3);
+    }
+  }
+
+  /** Lianas: thin curtains of leaves that hang from a point of the crown. */
+  vines(c: THREE.Vector3, spreadR: number, n: number, len: number, color: number): void {
+    if (this.lod) return;
+    for (let k = 0; k < n; k++) {
+      const a = this.rnd() * 6.28, d = spreadR * Math.sqrt(this.rnd());
+      this.pad(new THREE.Vector3(c.x + Math.cos(a) * d, c.y, c.z + Math.sin(a) * d), new THREE.Vector3((this.rnd() - 0.5) * 0.08, -1, (this.rnd() - 0.5) * 0.08), len * this.r(0.4, 1.1), 0.16, color, 0.6, 3);
+    }
   }
 
   build(): THREE.BufferGeometry {
@@ -248,7 +298,7 @@ function conifer(P: Plant, o: ConiferOpts): void {
     const L = o.crownR * o.envelope(t) * (0.8 + rnd() * 0.4);
     const a = new THREE.Vector3(tilt.x * y, y, tilt.z * y);
     if (!o.irregular || rnd() > o.irregular) {
-      P.skirt(y, Math.max(0.5 * P.age, L), gap * 2.1, o.leaf, o.droop, o.snow ?? 0, P.lod ? 6 : 9);
+      P.skirt(y, Math.max(0.5 * P.age, L), gap * 2.1, o.leaf, o.droop, o.snow ?? 0, P.lod ? 6 : 10);
     }
     const n = P.lod ? 1 : o.perWhorl;
     for (let k = 0; k < n; k++) {
@@ -368,6 +418,70 @@ function broadleaf(P: Plant, o: BroadOpts): void {
   }
 }
 
+interface UmbrellaOpts {
+  H: number; trunkR: number; leaf: number;
+  /** How far (m) the stem steps sideways between its three bends. */
+  kink: number;
+  /** Limbs, the height they start at (share of H) and how far out they carry their crown (m). */
+  limbs: number; start: number; reach: number;
+  /** Radius (m) and flatness of each crown, and extra lobes around it. */
+  disc: number; flat: number; lobes?: number;
+  /** Highest share of H at which a limb's crown sits; lower limbs stay lower by `tiers`. */
+  tiers?: number;
+  /** Length (m) of hanging lianas. */
+  vines?: number;
+}
+
+/**
+ * Trees whose limbs each carry a crown of their own: acacias, rainforest emergents, balsa.
+ * A bare, often bent stem; a few long limbs that run outward and then turn up; on top of each
+ * a separate flat crown, so sky shows between them.
+ */
+function umbrella(P: Plant, o: UmbrellaOpts): void {
+  if (P.age < 1) {
+    // Young: a slim leader with a small round crown. It drops its lower branches later.
+    broadleaf(P, { H: o.H, trunkR: o.trunkR, leaf: o.leaf, crownBase: 0.4, crownR: Math.max(2, (o.reach + o.disc) * 0.45), excurrent: true,
+      primaries: 7, angle: 0.8, droop: 0, twigs: 2, clump: 0.55, clumpFlat: 0.6, wobble: 0.2 });
+    return;
+  }
+  const { rnd, lod } = P, H = o.H;
+  P.crown = { c: new THREE.Vector3(0, H * 0.85, 0), r: o.reach + o.disc, y0: H * (o.start - 0.45), y1: H };
+  const stem = [new THREE.Vector3()];
+  for (let s = 1; s <= 3; s++) {
+    const a = rnd() * 6.28, q = stem[s - 1].clone();
+    q.y = H * 0.93 * s / 3; q.x += Math.cos(a) * o.kink * P.r(0.4, 1); q.z += Math.sin(a) * o.kink * P.r(0.4, 1);
+    P.limb(stem[s - 1], q, o.trunkR * (1.2 - 0.2 * s), o.trunkR * (1 - 0.2 * s), 0, lod ? 5 : 7);
+    stem.push(q);
+  }
+  const at = (y: number) => { const t = Math.min(2.999, y / (H * 0.93) * 3), i = Math.floor(t); return stem[i].clone().lerp(stem[i + 1], t - i); };
+  const crown = (c: THREE.Vector3, r: number) => {
+    P.blob(c, r * (lod ? 1.15 : 1), o.leaf, o.flat, 0, 0.75);
+    const lobes = lod ? 0 : o.lobes ?? 2, a0 = rnd() * 6.28;
+    for (let k = 0; k < lobes; k++) {
+      const a = a0 + k * 6.283 / lobes;
+      P.blob(new THREE.Vector3(c.x + Math.cos(a) * r * 0.75, c.y - r * o.flat * P.r(0, 0.5), c.z + Math.sin(a) * r * 0.75), r * P.r(0.5, 0.72), o.leaf, o.flat, 0, 0.75);
+    }
+    if (o.vines) P.vines(new THREE.Vector3(c.x, c.y - r * o.flat * 0.3, c.z), r * 0.8, 4, o.vines, 0x4a6a2a);
+  };
+  let az = rnd() * 6.28;
+  for (let k = 0; k < o.limbs; k++) {
+    az += 6.283 / o.limbs + P.r(-0.45, 0.45);
+    const t = o.limbs > 1 ? k / (o.limbs - 1) : 0.5;
+    const a = at(H * (o.start + (0.86 - o.start) * t * 0.8)), out = o.reach * P.r(0.7, 1.15) * (1 - t * 0.3);
+    const top = H * P.r(0.9, 1) * (1 - (o.tiers ?? 0.12) * (1 - t));
+    const end = new THREE.Vector3(a.x + Math.cos(az) * out, Math.max(a.y + out * 0.3, top), a.z + Math.sin(az) * out);
+    // Elbow: outward first, then up into the light.
+    const mid = a.clone().lerp(end, 0.6); mid.y = a.y + (end.y - a.y) * 0.36;
+    const r = o.trunkR * 0.42 * (1 - t * 0.25);
+    P.limb(a, mid, r, r * 0.7, 0, lod ? 3 : 5);
+    P.limb(mid, end, r * 0.7, r * 0.35, 0, lod ? 3 : 4);
+    if (!lod) for (let j = 0; j < 2; j++) P.limb(mid.clone().lerp(end, 0.3 + j * 0.3), end.clone().add(new THREE.Vector3(P.r(-0.6, 0.6) * o.disc, 0, P.r(-0.6, 0.6) * o.disc)), r * 0.35, r * 0.12, 0, 3);
+    crown(end, o.disc * P.r(0.8, 1.15));
+  }
+  const tip = stem[3].clone(); tip.y = H * 0.97;
+  crown(tip, o.disc * P.r(0.85, 1.1));
+}
+
 /** Paint the stem (grow() paints wood with color 0 = black) with the species bark. */
 function repaintWood(g: THREE.BufferGeometry, bark: number | ((p: THREE.Vector3) => THREE.Color)): void {
   const col = g.getAttribute('color') as THREE.BufferAttribute, lf = g.getAttribute('aLeaf'), pos = g.getAttribute('position');
@@ -438,8 +552,9 @@ export function buildPlant(species: number, model: number, lod: number): THREE.B
   let bark: number | ((p: THREE.Vector3) => THREE.Color) = 0x4a3a2c;
   switch (species) {
     case Sp.Spruce: case Sp.SnowSpruce:
-      conifer(P, { H: r(14, 24) * (species === Sp.SnowSpruce ? 0.8 : 1), trunkR: 0.32, bark: 0x3e2e24, leaf: s.leaf, crownBase: r(0.04, 0.15), crownR: r(2.6, 3.6),
+      conifer(P, { H: r(14, 24) * (species === Sp.SnowSpruce ? 0.8 : 1), trunkR: 0.32, bark: 0x3e2e24, leaf: s.leaf, crownBase: variant < 3 ? r(0.04, 0.12) : r(0.18, 0.32), crownR: r(2.6, 3.6),
         whorlGap: 1.5, perWhorl: 2, droop: 0.35, padW: 0.35, envelope: (t) => Math.pow(1 - t, 0.95) + 0.08, snow: species === Sp.SnowSpruce ? 0.6 : 0 });
+      if (variant >= 3) P.stubs(1.5, 5, 6, 1.1, 0.3);
       bark = 0x3e2e24; break;
     case Sp.Fir:
       conifer(P, { H: r(14, 22), trunkR: 0.3, bark: 0x4f4a46, leaf: s.leaf, crownBase: r(0.05, 0.12), crownR: r(2.4, 3.2),
@@ -452,6 +567,7 @@ export function buildPlant(species: number, model: number, lod: number): THREE.B
     case Sp.Redwood:
       conifer(P, { H: r(40, 58), trunkR: 1.25, bark: 0x7a3e26, leaf: s.leaf, crownBase: r(0.38, 0.5), crownR: r(4, 5.5),
         whorlGap: 2.2, perWhorl: 3, droop: 0.35, padW: 0.35, envelope: (t) => Math.pow(1 - t, 0.7) + 0.1, irregular: 0.2 });
+      if (stage === 0) { P.roots(1.25, 4.5, 2.6, 7, 0.5); P.stubs(12, 18, 5, 2, 1); }
       bark = 0x7a3e26; break;
     case Sp.Larch:
       conifer(P, { H: r(15, 22), trunkR: 0.3, bark: 0x5a4434, leaf: s.leaf, crownBase: r(0.15, 0.3), crownR: r(2.4, 3.2),
@@ -461,7 +577,7 @@ export function buildPlant(species: number, model: number, lod: number): THREE.B
       conifer(P, { H: r(16, 24), trunkR: 0.5, bark: 0x6a5240, leaf: s.leaf, crownBase: r(0.35, 0.5), crownR: r(3.5, 5),
         whorlGap: 1.8, perWhorl: 3, droop: 0.05, padW: 0.4, envelope: (t) => 0.6 + 0.4 * Math.sin(Math.PI * Math.min(1, t * 1.1)), irregular: 0.3 });
       // Flared, buttressed base.
-      for (let k = 0; k < 5; k++) P.pad(new THREE.Vector3(), new THREE.Vector3(Math.cos(k * 1.26) * 0.5, 1, Math.sin(k * 1.26) * 0.5), 2.6, 0.9, 0x6a5240, 0.5, 4, 0);
+      if (stage === 0) P.roots(0.5, 3.6, 1.5, 7, 0.28);
       bark = 0x6a5240; break;
     case Sp.ScotsPine: case Sp.Ponderosa: {
       // Tall bare trunk, open irregular crown of needle tufts on upturned branches.
@@ -470,6 +586,7 @@ export function buildPlant(species: number, model: number, lod: number): THREE.B
       bark = pond ? 0x9a5a34 : (p: THREE.Vector3) => (p.y > H * 0.5 ? srgb(0xb06a3a) : srgb(0x5a4034));
       broadleaf(P, { H, trunkR: pond ? 0.5 : 0.35, leaf: s.leaf, crownBase: r(0.55, 0.72), crownR: r(2.8, 4.2), excurrent: true,
         primaries: 9, angle: r(0.9, 1.25), droop: -0.15, twigs: 2, clump: 0.6, clumpFlat: 0.55, wobble: 0.35 });
+      if (stage === 0) P.stubs(H * 0.25, H * 0.55, 7, 1.4, 0.3);
       break;
     }
     case Sp.Cedar: {
@@ -499,12 +616,15 @@ export function buildPlant(species: number, model: number, lod: number): THREE.B
       broadleaf(P, { H: species === Sp.OldOak ? r(15, 22) : r(10, 17), trunkR: species === Sp.OldOak ? 0.9 : 0.45, leaf: s.leaf,
         crownBase: r(0.2, 0.35), crownR: species === Sp.OldOak ? r(7, 10) : r(4, 6), excurrent: false, leaders: species === Sp.OldOak ? 4 : 3,
         primaries: 5, angle: r(0.8, 1.15), droop: 0.15, twigs: 3, clump: 0.42, wobble: 0.4 });
+      if (stage === 0) { if (species === Sp.OldOak) P.roots(0.9, 1.7, 2.6, 7, 0.32); else if (variant < 3) P.roots(0.45, 0.8, 1.1, 5, 0.16); }
       break;
     case Sp.Beech: case Sp.Linden: case Sp.Mahogany: {
       bark = species === Sp.Beech ? 0x6e6a62 : species === Sp.Linden ? 0x5a4c40 : 0x6a5040;
       const H = species === Sp.Mahogany ? r(20, 30) : species === Sp.Beech ? r(18, 28) : r(16, 24);
       broadleaf(P, { H, trunkR: 0.45, leaf: s.leaf, crownBase: r(0.3, 0.45), crownR: r(4.5, 6.5), excurrent: true,
         primaries: 8, angle: r(0.75, 1.0), droop: 0.08, twigs: 3, clump: 0.38, wobble: 0.25 });
+      if (stage === 0) P.roots(0.45, species === Sp.Mahogany ? 2.6 : 1, species === Sp.Mahogany ? 1.9 : 1.2, 5, 0.12);
+      if (species === Sp.Mahogany && stage === 0) P.vines(new THREE.Vector3(0, H * 0.6, 0), 3.5, 7, 7, 0x4a6a2a);
       break;
     }
     case Sp.Birch: case Sp.Aspen: {
@@ -528,7 +648,8 @@ export function buildPlant(species: number, model: number, lod: number): THREE.B
     case Sp.LiveOak:
       bark = 0x3e342c;
       broadleaf(P, { H: r(9, 14), trunkR: 0.7, leaf: s.leaf, crownBase: r(0.15, 0.25), crownR: r(8, 11), excurrent: false, leaders: 5,
-        primaries: 4, angle: 1.3, droop: 0.12, twigs: 3, clump: 0.36, clumpFlat: 0.5, wobble: 0.45, flatTop: 0.35 });
+        primaries: 1, angle: 1.3, droop: 0.12, twigs: 3, clump: 0.36, clumpFlat: 0.5, wobble: 0.45, flatTop: 0.35 });
+      if (stage === 0) P.roots(0.7, 1.3, 2, 6, 0.28);
       break;
     case Sp.Olive:
       bark = 0x6a6052;
@@ -537,14 +658,14 @@ export function buildPlant(species: number, model: number, lod: number): THREE.B
       break;
     case Sp.Acacia:
       bark = 0x5a4532;
-      broadleaf(P, { H: r(7, 11), trunkR: 0.3, leaf: s.leaf, crownBase: r(0.3, 0.45), crownR: r(4.5, 6.5), excurrent: false, leaders: 4,
-        primaries: 2, angle: r(0.7, 0.95), droop: -0.05, twigs: 2, clump: 0.55, clumpFlat: 0.25, wobble: 0.25, flatTop: 0.85 });
+      umbrella(P, { H: r(7, 11), trunkR: 0.34, leaf: s.leaf, kink: 0.35, limbs: 1 + (variant % 4), start: r(0.28, 0.42), reach: r(3, 4.6),
+        disc: r(2.3, 3.1), flat: 0.2, lobes: 3, tiers: 0.22 });
       break;
     case Sp.Kapok:
       bark = 0x6e665a;
-      broadleaf(P, { H: r(32, 45), trunkR: 0.9, leaf: s.leaf, crownBase: r(0.65, 0.75), crownR: r(9, 13), excurrent: false, leaders: 5,
-        primaries: 3, angle: 1.15, droop: 0.02, twigs: 3, clump: 0.4, clumpFlat: 0.45, wobble: 0.25, flatTop: 0.6 });
-      for (let k = 0; k < 5; k++) P.pad(new THREE.Vector3(), new THREE.Vector3(Math.cos(k * 1.26 + 0.3) * 0.6, 1, Math.sin(k * 1.26 + 0.3) * 0.6), 5, 2.2, 0x6e665a, 0.12, 3, 0);
+      umbrella(P, { H: r(32, 45), trunkR: 1.15, leaf: s.leaf, kink: 0.9, limbs: 5, start: r(0.6, 0.7), reach: r(7, 10),
+        disc: r(3.8, 5), flat: 0.36, lobes: 3, tiers: 0.2, vines: 9 });
+      if (stage === 0) P.roots(1.1, 7.5, 5, 7, 0.16);
       break;
     case Sp.Mangrove: {
       bark = 0x5a4a3a;
@@ -579,22 +700,27 @@ export function buildPlant(species: number, model: number, lod: number): THREE.B
     }
     case Sp.Palm: {
       bark = 0x7a6248;
-      const H = r(8, 14), bendDir = rnd() * 6.28, curve = r(0.15, 0.45);
-      const d = new THREE.Vector3(Math.cos(bendDir) * curve, 1, Math.sin(bendDir) * curve).normalize();
-      const pts = P.grow(new THREE.Vector3(), d, H, 0.3, 0.2, lod ? 3 : 6, -curve * 0.5, 0.05, 0, 6);
-      const top = pts[pts.length - 1];
-      P.crown = { c: top.clone(), r: 4, y0: top.y - 2, y1: top.y + 1 };
-      const fronds = lod ? 6 : 10;
-      for (let k = 0; k < fronds; k++) {
-        const az = k * 2.39996 + rnd() * 0.3;
-        const fd = new THREE.Vector3(Math.cos(az), r(-0.1, 0.45), Math.sin(az)).normalize();
-        const fp = P.grow(top, fd, r(4, 5.5), 0.06, 0.02, lod ? 2 : 3, 1.0, 0.05, 0, 3);
-        for (let i = 0; i < fp.length - 1; i++) {
-          const dd = new THREE.Vector3().subVectors(fp[i + 1], fp[i]);
-          P.pad(fp[i], dd, dd.length() * 1.15, 1.3 - i * 0.2, s.leaf, 0.15, 4);
+      // One stem, or two or three from the same root that lean apart.
+      const stems = stage > 0 ? 1 : [1, 2, 1, 3, 1, 2][variant], a0 = rnd() * 6.28;
+      for (let q = 0; q < stems; q++) {
+        const H = r(8, 14) * (1 - q * 0.2), bendDir = a0 + q * 2.4, curve = r(0.15, 0.4) + (stems > 1 ? 0.12 : 0);
+        const d = new THREE.Vector3(Math.cos(bendDir) * curve, 1, Math.sin(bendDir) * curve).normalize();
+        const pts = P.grow(new THREE.Vector3(Math.cos(bendDir) * 0.25 * q, 0, Math.sin(bendDir) * 0.25 * q), d, H, 0.3, 0.18, lod ? 3 : 5, -curve * 0.6, 0.05, 0, lod ? 4 : 6);
+        const top = pts[pts.length - 1];
+        P.crown = { c: top.clone(), r: 4, y0: top.y - 2.5, y1: top.y + 1 };
+        const fronds = lod ? 6 : stems > 1 ? 9 : 12;
+        for (let k = 0; k < fronds; k++) {
+          const az = k * 2.39996 + rnd() * 0.3;
+          // The youngest fronds stand up, the oldest hang along the stem.
+          const fd = new THREE.Vector3(Math.cos(az), 0.75 - 1.05 * k / fronds + r(-0.1, 0.1), Math.sin(az)).normalize();
+          const fp = P.grow(top, fd, r(3.4, 4.8), 0.05, 0.02, lod ? 2 : 3, 1.1, 0.05, 0, 3);
+          for (let i = 0; i < fp.length - 1; i++) {
+            const dd = new THREE.Vector3().subVectors(fp[i + 1], fp[i]);
+            P.pad(fp[i], dd, dd.length() * 1.3, 0.95 - i * 0.18, s.leaf, 0.18, 4);
+          }
         }
+        P.blob(top, 0.4, 0x6a5a30, 1, 0, 0);
       }
-      P.blob(top, 0.45, 0x6a5a30, 1, 0, 0);
       break;
     }
     case Sp.Bamboo: {
@@ -616,6 +742,14 @@ export function buildPlant(species: number, model: number, lod: number): THREE.B
     }
     case Sp.DeadTree:
       bark = rnd() < 0.5 ? 0x6b625a : 0x8a8478;
+      if (variant >= 2 && variant < 5) {
+        // Dead conifer: a gray pole, full of stubs or broken off halfway.
+        const H = variant === 4 ? r(4, 7) : r(10, 18);
+        P.limb(new THREE.Vector3(), new THREE.Vector3(r(-0.4, 0.4), H, r(-0.4, 0.4)), 0.3, variant === 4 ? 0.2 : 0.05, 0, lod ? 4 : 6);
+        P.stubs(H * 0.25, H * 0.95, variant === 4 ? 5 : 16, 1.7, 0.2);
+        break;
+      }
+      if (variant === 5) bark = whiteBark(3); // dead birch
       broadleaf(P, { H: r(7, 13), trunkR: 0.3, leaf: 0, crownBase: r(0.3, 0.5), crownR: r(2.5, 4), excurrent: rnd() < 0.5, leaders: 3,
         primaries: 5, angle: r(0.6, 1.0), droop: 0.1, twigs: 2, clump: 0, wobble: 0.5, leafless: true });
       break;
@@ -730,6 +864,144 @@ export function buildPlant(species: number, model: number, lod: number): THREE.B
         const arm = new THREE.CapsuleGeometry(0.28, up, 3, 6);
         arm.translate(ax * 0.95, y + up / 2, az * 0.95);
         add(arm, () => srgb(col).multiplyScalar(0.92), 0, 0);
+      }
+      break;
+    }
+    case Sp.OldSpruce:
+      // Old growth: a massive straight stem, bare for the first third, narrow crown high up.
+      conifer(P, { H: r(30, 42), trunkR: 0.75, bark: 0x453428, leaf: s.leaf, crownBase: r(0.36, 0.52), crownR: r(3.6, 4.8),
+        whorlGap: 1.9, perWhorl: 3, droop: 0.4, padW: 0.32, envelope: (t) => Math.pow(1 - t, 0.8) * (0.85 + 0.25 * Math.sin(t * 13)) + 0.06, irregular: 0.12 });
+      if (stage === 0) { P.roots(0.75, 2.4, 2.2, 7, 0.32); P.stubs(6, 14, 9, 1.8, 0.6); }
+      bark = 0x453428; break;
+    case Sp.SlashPine: {
+      // Tall clean stem under a small, ragged crown.
+      const H = r(18, 26);
+      bark = 0x7c5238;
+      broadleaf(P, { H, trunkR: 0.34, leaf: s.leaf, crownBase: r(0.68, 0.78), crownR: r(2.4, 3.4), excurrent: true,
+        primaries: 7, angle: r(0.8, 1.1), droop: 0.1, twigs: 2, clump: 0.55, clumpFlat: 0.7, wobble: 0.4 });
+      if (stage === 0) P.stubs(H * 0.4, H * 0.68, 5, 1, 0.25);
+      break;
+    }
+    case Sp.BlackPine: {
+      // Mountain pine: bent stem, level limbs with flat needle clouds in layers.
+      const H = r(10, 18);
+      bark = 0x3c342e;
+      umbrella(P, { H, trunkR: 0.42, leaf: s.leaf, kink: 1.1, limbs: 4 + (variant % 2), start: r(0.32, 0.45), reach: r(2.6, 4), disc: r(1.7, 2.4), flat: 0.34, lobes: 2, tiers: 0.55 });
+      if (stage === 0) P.roots(0.42, 0.9, 1.2, 5, 0.16);
+      break;
+    }
+    case Sp.PaleOak: {
+      bark = 0xb4aea4;
+      const H = r(9, 15);
+      broadleaf(P, { H, trunkR: 0.6, leaf: s.leaf, crownBase: r(0.3, 0.42), crownR: r(4.5, 6), excurrent: false, leaders: 4,
+        primaries: 4, angle: r(0.85, 1.1), droop: 0.12, twigs: 2, clump: 0.45, clumpFlat: 0.65, hanging: 2.6, wobble: 0.45 });
+      if (stage === 0) P.roots(0.6, 1.2, 1.7, 6, 0.24);
+      break;
+    }
+    case Sp.Banyan: {
+      bark = 0x74695a;
+      const H = r(13, 19), reach = r(6, 8.5);
+      umbrella(P, { H, trunkR: 0.95, leaf: s.leaf, kink: 0.6, limbs: 6, start: r(0.28, 0.38), reach, disc: r(3.4, 4.4), flat: 0.42, lobes: 3, tiers: 0.25, vines: 4 });
+      if (stage === 0) {
+        P.roots(0.95, 3, 2.4, 8, 0.3);
+        // Air roots come down from the limbs and thicken into extra stems.
+        for (let k = 0; k < (lod ? 5 : 11); k++) {
+          const a = k * 2.39996, d = reach * r(0.25, 0.85), t = r(0.05, 0.2), x = Math.cos(a) * d, z = Math.sin(a) * d;
+          P.limb(new THREE.Vector3(x, -0.3, z), new THREE.Vector3(x * 0.95, H * r(0.55, 0.75), z * 0.95), t * 1.3, t, 0, lod ? 3 : 4);
+        }
+      }
+      break;
+    }
+    case Sp.BrazilNut:
+      // Emergent: a column that carries a few separate crowns above the canopy.
+      bark = 0x5e4a3c;
+      umbrella(P, { H: r(36, 50), trunkR: 1.05, leaf: s.leaf, kink: 0.5, limbs: 6, start: r(0.68, 0.76), reach: r(5, 8), disc: r(2.8, 3.8), flat: 0.55, lobes: 3, tiers: 0.22, vines: 5 });
+      if (stage === 0) P.roots(1.05, 3.2, 2.6, 7, 0.4);
+      break;
+    case Sp.Teak: {
+      bark = 0x8a7860;
+      const H = r(18, 28);
+      broadleaf(P, { H, trunkR: 0.42, leaf: s.leaf, crownBase: r(0.4, 0.52), crownR: r(3, 4.2), excurrent: false, leaders: 2,
+        primaries: 6, angle: r(0.45, 0.65), droop: -0.1, twigs: 2, clump: 0.36, clumpFlat: 0.95, wobble: 0.3 });
+      if (stage === 0) { P.roots(0.42, 1.8, 1.3, 6, 0.18); P.vines(new THREE.Vector3(0, H * 0.5, 0), 1.6, 5, 5, 0x55702c); }
+      break;
+    }
+    case Sp.TrumpetTree:
+      // In bloom it carries flowers and no leaves.
+      bark = 0x6e6458;
+      umbrella(P, { H: r(10, 17), trunkR: 0.36, leaf: s.leaf, kink: 0.5, limbs: 5, start: r(0.36, 0.48), reach: r(3, 4.6), disc: r(1.7, 2.4), flat: 0.6, lobes: 3, tiers: 0.4 });
+      break;
+    case Sp.Balsa:
+      // Fast pioneer: a smooth stem that forks into tiers of small umbrellas.
+      bark = 0xa49c8c;
+      umbrella(P, { H: r(11, 20), trunkR: 0.34, leaf: s.leaf, kink: 1.3, limbs: 2 + (variant % 3), start: r(0.42, 0.55), reach: r(2.8, 4.4), disc: r(2, 2.8), flat: 0.24, lobes: 2, tiers: 0.4 });
+      break;
+    case Sp.GumboLimbo:
+      // Red, peeling bark; low, wide and crooked.
+      bark = 0xa05a3c;
+      umbrella(P, { H: r(6, 11), trunkR: 0.42, leaf: s.leaf, kink: 0.9, limbs: 4, start: r(0.15, 0.28), reach: r(3, 4.6), disc: r(1.5, 2.2), flat: 0.42, lobes: 2, tiers: 0.3 });
+      break;
+    case Sp.Marula: {
+      bark = 0x7a6e60;
+      const H = r(8, 14);
+      broadleaf(P, { H, trunkR: 0.42, leaf: s.leaf, crownBase: r(0.38, 0.5), crownR: r(4, 5.5), excurrent: false, leaders: 4,
+        primaries: 2, angle: r(0.8, 1.05), droop: 0, twigs: 3, clump: 0.36, clumpFlat: 0.6, wobble: 0.3 });
+      break;
+    }
+    case Sp.Mopane: {
+      // Several crooked stems from one stump, thin crown.
+      bark = 0x5c5046;
+      const n = stage > 0 ? 2 : 3 + (variant % 3);
+      P.crown = { c: new THREE.Vector3(0, 4, 0), r: 3.5, y0: 1.5, y1: 7.5 };
+      for (let k = 0; k < n; k++) {
+        const pts = P.grow(new THREE.Vector3(), spread(UP, r(0.2, 0.62), k * 6.283 / n + rnd()), r(4, 7.5), 0.17, 0.06, 3, -0.15, 0.7, 0, 4);
+        const tip = pts[pts.length - 1];
+        P.blob(tip, r(1, 1.6), s.leaf, 0.45);
+        if (!lod) P.blob(pts[2].clone().add(new THREE.Vector3(r(-1, 1), 0.3, r(-1, 1))), r(0.7, 1.1), s.leaf, 0.45);
+      }
+      break;
+    }
+    case Sp.Thicket: {
+      // A wide, flattened mass of bushes grown into each other.
+      const n = lod ? 4 : 7, R = r(2.2, 3.6);
+      P.crown = { c: new THREE.Vector3(0, -0.5, 0), r: R, y0: -0.4, y1: 1.9 };
+      P.blob(new THREE.Vector3(0, 0.4, 0), R * 0.55, s.leaf, 0.62, 0, 0.6);
+      for (let k = 0; k < n; k++) {
+        const a = k * 2.39996, d = R * Math.sqrt((k + 0.5) / n), q = R * r(0.26, 0.42);
+        P.blob(new THREE.Vector3(Math.cos(a) * d, q * 0.35, Math.sin(a) * d * 0.8), q, s.leaf, r(0.6, 0.85), 0, 0.6);
+      }
+      break;
+    }
+    case Sp.Sagebrush: {
+      bark = 0x6e6052;
+      const R = r(0.55, 0.95);
+      P.crown = { c: new THREE.Vector3(0, 0, 0), r: R, y0: 0, y1: R };
+      for (let k = 0; k < (lod ? 3 : 6); k++) {
+        const pts = P.grow(new THREE.Vector3(), spread(UP, r(0.2, 1.1), k * 2.39996), R * r(0.7, 1), 0.04, 0.02, 1, 0, 0.4, 0, 3);
+        P.blob(pts[1], R * r(0.28, 0.45), k % 3 ? s.leaf : 0xa8aa84, 0.8, 0, 0.5);
+      }
+      break;
+    }
+    case Sp.Azalea: {
+      const R = r(1.1, 2), bloom = [0xd84a8c, 0xe07ab0, 0xb04cb4, 0xf0e4ea, 0xd84a8c, 0xe0607a][variant] ?? 0xd84a8c;
+      P.crown = { c: new THREE.Vector3(0, 0.2, 0), r: R, y0: 0, y1: R * 1.2 };
+      P.blob(new THREE.Vector3(0, R * 0.45, 0), R * 0.8, s.leaf, 0.75, 0, 0.6);
+      for (let k = 0; k < (lod ? 4 : 11); k++) {
+        const d = spread(UP, r(0.15, 1.25), k * 2.39996);
+        P.blob(new THREE.Vector3(d.x * R * 0.8, R * 0.4 + d.y * R * 0.6, d.z * R * 0.8), R * r(0.17, 0.3), k % 4 === 3 ? s.leaf : bloom, 0.7, 0, 0.5);
+      }
+      break;
+    }
+    case Sp.WaterLily: {
+      // Pads lie on the surface (instances are placed 15 cm below the given height).
+      P.crown = { c: new THREE.Vector3(0, -1, 0), r: 2.5, y0: -1, y1: 0.3 };
+      for (let k = 0; k < (lod ? 7 : 14); k++) {
+        const a = k * 2.39996, d = 2.6 * Math.sqrt((k + rnd()) / 14), q = r(0.22, 0.48);
+        const g = new THREE.CircleGeometry(q, 7, rnd() * 6, 5.7);
+        g.rotateX(-Math.PI / 2); g.translate(Math.cos(a) * d, 0.19 + k * 0.002, Math.sin(a) * d);
+        const c = srgb(k % 5 ? s.leaf : 0x7c7a3a).multiplyScalar(r(0.8, 1.2));
+        P.add(g, () => c, 1, 0);
+        if (k % 5 === 2 && !lod) P.blob(new THREE.Vector3(Math.cos(a) * d, 0.27, Math.sin(a) * d), 0.12, variant % 2 ? 0xf4e8ee : 0xe88ab4, 0.8, 0, 0);
       }
       break;
     }
