@@ -8,11 +8,12 @@ import { lerp, smoothstep } from '../world/noise.ts';
  *
  * Attributes for the vertex shader (animals.ts):
  * aRig  = (part, value, pivot y, pivot z); part 1 leg: value = step phase; 2 neck and head:
- *         value = share of the neck's bend; 3 tail: share of the swing; 5 swimmer: share of the beat
+ *         value = share of the neck's bend; 3 tail: share of the swing; 5 swimmer: share of the beat;
+ *         6 the same, but sideways
  * aKnee = (knee height, step phase when galloping)
  */
-export const PART = { body: 0, leg: 1, neck: 2, tail: 3, swim: 5 };
-const PATTERN = { stripes: 1, patches: 2, rosettes: 3, tiger: 4 };
+export const PART = { body: 0, leg: 1, neck: 2, tail: 3, swim: 5, side: 6 };
+const PATTERN = { stripes: 1, patches: 2, rosettes: 3, tiger: 4, spots: 5 };
 
 type V3 = [number, number, number];
 type Rig = [number, number, number, number, number, number];
@@ -81,6 +82,8 @@ export function animalGeometry(k: AnimalLook): THREE.BufferGeometry {
   if (k.plan === 'fish') fish(b, k);
   else if (k.plan === 'penguin') penguin(b, k);
   else if (k.plan === 'seal') seal(b, k);
+  else if (k.plan === 'turtle') turtle(b, k);
+  else if (k.plan === 'strider') return strider(b, k);
   else return quad(b, k);
   const g = b.done();
   g.userData = { bow: 0, leg: k.h };
@@ -98,10 +101,13 @@ function quad(b: Builder, k: AnimalLook): THREE.BufferGeometry {
   const along = (d: number, up = 0): V3 => [0, poll[1] - Math.sin(dip) * d + Math.cos(dip) * up, poll[2] + Math.cos(dip) * d + Math.sin(dip) * up];
   const face = k.face ?? k.headC, HEAD = N(1);
 
+  const back: Ring[] = k.humps === 2
+    ? [trunk(0.18, D * 0.92, W * 0.95), trunk(0.3, D, W, hump), trunk(0.4, D, W, hump * 0.35), trunk(0.52, D, W), trunk(0.62, D, W, hump * 0.4), trunk(0.72, D * 1.02, W, hump), trunk(0.86, D, W * 0.95, hump * 0.1)]
+    : [trunk(0.22, D * 0.92, W * 0.98), trunk(0.45, D, W), trunk(0.68, D * 1.04, W * 1.02, hump * (L > 1.5 && hump > 0.4 ? 1 : 0.6)), trunk(0.85, D, W * 0.95, hump * (hump > 0.4 ? 0.1 : 1))];
   // Trunk, neck and head in one smooth tube.
   b.tube([
     { ...trunk(0, D * 0.35, W * 0.4), p: [0, top(0) - D * 0.6, zr - D * 0.12] },
-    trunk(0.06, D * 0.72, W * 0.82), trunk(0.22, D * 0.92, W * 0.98), trunk(0.45, D, W), trunk(0.68, D * 1.04, W * 1.02, hump * (L > 1.5 && hump > 0.4 ? 1 : 0.6)), trunk(0.85, D, W * 0.95, hump * (hump > 0.4 ? 0.1 : 1)),
+    trunk(0.06, D * 0.72, W * 0.82), ...back,
     { p: [0, ny, nz + D * 0.1], rx: Math.max(k.neckR * 1.15, W * 0.72), ry: Math.max(k.neckR * 1.3, D * 0.75), top: k.back, bot: k.belly, rig: N(0.05) },
     { p: neckAt(0.35), rx: k.neckR, ry: k.neckR * 1.18, top: k.back, bot: k.belly, rig: N(0.4) },
     { p: neckAt(0.75), rx: k.neckR * 0.82, ry: k.neckR * 0.95, top: k.back, bot: k.belly, rig: N(0.8) },
@@ -119,12 +125,13 @@ function quad(b: Builder, k: AnimalLook): THREE.BufferGeometry {
   for (const s of [-1, 1]) {
     const e = along(H * 0.3, R * 0.42), er = Math.max(0.011, R * 0.13);
     b.limb([[s * R * 0.78, e[1], e[2]], [s * (R * 0.95 + er * 0.4), e[1], e[2]]], [er, er * 0.7], 0x0c0a08, HEAD, 5);
+    if (k.mask !== undefined) b.limb([[s * R * 0.62, e[1] - R * 0.06, e[2]], [s * R * 0.92, e[1] - R * 0.08, e[2]], [s * R * 0.98, e[1] - R * 0.08, e[2]]], [R * 0.3, R * 0.3, R * 0.16], k.mask, HEAD, 7);
     if (k.ear > 0) {
       const q = along(-R * 0.1, R * 0.7), w = k.ear * (k.trunk ? 0.55 : 0.27);
       if (k.trunk) b.sheet([[s * R * 0.8, q[1], q[2]], [s * (R + w * 0.5), q[1] + 0.1, q[2] - w * 0.8], [s * (R + w), q[1] - k.ear * 0.35, q[2] - w * 1.5], [s * (R + w * 0.5), q[1] - k.ear, q[2] - w * 0.9], [s * R * 0.9, q[1] - k.ear * 0.7, q[2] - 0.05]], k.back, HEAD);
       else {
         const long = k.ear > R * 2 ? 0.25 : 0.7;
-        b.sheet([[s * R * 0.45, q[1], q[2] - w], [s * (R * 0.6 + k.ear * long * 0.6), q[1] + k.ear * 0.5, q[2] - w * 0.8], [s * (R * 0.55 + k.ear * long), q[1] + k.ear * (1.15 - long * 0.5), q[2]], [s * (R * 0.75 + k.ear * long * 0.5), q[1] + k.ear * 0.35, q[2] + w * 0.6], [s * R * 0.7, q[1] - 0.01, q[2] + w * 0.3]], k.headC, HEAD);
+        b.sheet([[s * R * 0.45, q[1], q[2] - w], [s * (R * 0.6 + k.ear * long * 0.6), q[1] + k.ear * 0.5, q[2] - w * 0.8], [s * (R * 0.55 + k.ear * long), q[1] + k.ear * (1.15 - long * 0.5), q[2]], [s * (R * 0.75 + k.ear * long * 0.5), q[1] + k.ear * 0.35, q[2] + w * 0.6], [s * R * 0.7, q[1] - 0.01, q[2] + w * 0.3]], k.earC ?? k.headC, HEAD);
       }
     }
   }
@@ -153,6 +160,12 @@ function quad(b: Builder, k: AnimalLook): THREE.BufferGeometry {
     }
   }
 
+  if (k.shell !== undefined) {
+    const yc = yBack - D * 1.1, up = D * 1.75, S: Ring[] = [];
+    for (let i = 0; i <= 8; i++) { const u = i / 8, e = Math.sin(lerp(0.12, Math.PI - 0.12, u)) ** 0.7; S.push({ p: [0, yc + up * e * 0.42, lerp(zr - D * 0.35, zc + D * 0.35, u)], rx: W * 1.28 * e, ry: up * e * 0.62, top: i % 2 ? k.shell : new THREE.Color(k.shell).multiplyScalar(0.72).getHex(), bot: k.belly }); }
+    b.tube(S, 12);
+  }
+
   // Legs. Walk: one after the other; gallop: hind pair, then front pair.
   const r = k.leg;
   for (const front of [true, false]) for (const s of [-1, 1]) {
@@ -165,7 +178,7 @@ function quad(b: Builder, k: AnimalLook): THREE.BufferGeometry {
     const knee = y * (front ? 0.52 : 0.56), back = front ? 0 : -h * 0.07, rig: Rig = [PART.leg, phase, y, z, knee, gallop], thigh = front ? 1.75 : 2.3;
     const sprawl = k.h < 0.4 && k.len > 1.5 ? s * 0.14 : 0;
     const P: V3[] = [[x * 0.7, y + D * 0.35, z], [x, y - 0.02 * h, z + (front ? 0 : 0.02 * h)], [x + sprawl, lerp(y, knee, 0.6), z - back * 0.5], [x + sprawl, knee, z + back * 0.9], [x + sprawl, knee * 0.5, z + back * 0.75], [x + sprawl, r * 0.8, z + back * 0.5 + r * 0.25], [x + sprawl, 0, z + back * 0.5 + r * 0.32]];
-    b.limb(P, [Math.min(r * thigh * 0.6, W * 0.4), Math.min(r * thigh * 0.92, W * 0.55), r * 1.35, r * 1.05, r * 0.82, r * 0.88, r * 1.15], [k.back, k.back, k.legs, k.legs, k.legs, k.legs, k.paw ? k.legs : 0x2a2420], rig, 8, pat === 2 ? 0 : pat);
+    b.limb(P, [Math.min(r * thigh * 0.6, W * 0.4), Math.min(r * thigh * 0.92, W * 0.55), r * 1.35, r * 1.05, r * 0.82, r * 0.88, r * 1.15], [k.earC ?? k.back, k.earC ?? k.back, k.legs, k.legs, k.legs, k.legs, k.paw ? k.legs : 0x2a2420], rig, 8, pat === 2 ? 0 : pat);
   }
 
   // Tail.
@@ -206,9 +219,9 @@ function horns(b: Builder, k: AnimalLook, along: (d: number, up?: number) => V3,
       for (let i = 0; i <= 8; i++) { const u = i / 8, a = u * (ram ? 5 : 2.3), q = ram ? 0.32 : 0.62; pts.push(at((ram ? 0.1 + 0.42 * u : 0.06 + 0.2 * u), Math.sin(a) * q, -(1 - Math.cos(a)) * q + (ram ? 0 : 0.05))); rad.push((ram ? 0.055 : 0.034) * (1 - u * 0.82)); }
       b.limb(pts, rad, ram ? 0x8a7454 : 0x5a4a3a, rig, 6);
     } else if (k.horns === 'spear') b.limb([at(0, 0, 0), at(0.04, 0.5, -0.16), at(0.12, 1, -0.42)], [0.024 + S * 0.004, 0.017, 0.004], DARK, rig, 5);
-    else if (k.horns === 'bovine') { const w = R * 0.55; b.limb([[x0 + s * w * 0.5, o[1] - 0.02, o[2]], [x0 + s * (w + S * 0.35), o[1] - 0.02, o[2]], [x0 + s * (w + S * 0.55), o[1] + S * 0.25, o[2] + 0.03], [x0 + s * (w + S * 0.42), o[1] + S * 0.55, o[2] + 0.05]], [0.055, 0.048, 0.03, 0.006], DARK, rig, 6); }
+    else if (k.horns === 'bovine') { const w = R * 0.55, rise = S > 1 ? 0.45 : 1; b.limb([[x0 + s * w * 0.5, o[1] - 0.02, o[2]], [x0 + s * (w + S * 0.35), o[1] - 0.02, o[2]], [x0 + s * (w + S * 0.55), o[1] + S * 0.25 * rise, o[2] + 0.03 - (1 - rise) * 0.3], [x0 + s * (w + S * 0.42), o[1] + S * 0.55 * rise, o[2] + 0.05 - (1 - rise) * 0.7]], [0.055, 0.048, 0.03, 0.006], DARK, rig, 6); }
     else if (k.horns === 'knobs') b.limb([at(0, 0, 0), at(0.1, 1, -0.2)], [0.03, 0.035], 0x4a3020, rig, 5);
-    else if (k.horns === 'tusks') { const t = along(k.head * 0.75, -R * 0.35); b.limb([[s * R * 0.42, t[1], t[2] - 0.1], [s * R * 0.6, t[1] - S * 0.45, t[2] + S * 0.25], [s * R * 0.55, t[1] - S * 0.55, t[2] + S * 0.75]], [0.065, 0.05, 0.012], 0xe8dfc8, rig, 6); }
+    else if (k.horns === 'tusks') { const t = along(k.head * 0.75, -R * 0.35); b.limb([[s * R * 0.42, t[1], t[2] - 0.1], [s * R * 0.6, t[1] - S * 0.45, t[2] + S * 0.25], [s * R * 0.55, t[1] - S * 0.55, t[2] + S * 0.75]], [S * 0.068, S * 0.053, S * 0.013], 0xe8dfc8, rig, 6); }
   }
   if (k.horns === 'rhino') for (const [d, q] of [[0.88, 1], [0.6, 0.45]]) { const a = along(k.head * d, R * k.snout * 0.6), e = along(k.head * (d + 0.02), R * k.snout * 0.6 + S * q); b.limb([a, [0, (a[1] + e[1]) / 2, (a[2] + e[2]) / 2 - 0.02], [0, e[1], e[2] - 0.08 * q]], [0.1 * (0.5 + q / 2), 0.06, 0.008], 0x5a524a, rig, 7); }
 }
@@ -216,22 +229,25 @@ function horns(b: Builder, k: AnimalLook, along: (d: number, up?: number) => V3,
 /** Dolphins and whales. The origin is the middle of the body. */
 function fish(b: Builder, k: AnimalLook): void {
   const { len: L, deep: D, wide: W } = k, n = 14, rings: Ring[] = [];
-  const swim = (z: number): Rig => [PART.swim, Math.max(0, (L * 0.22 - z) / (L * 0.72)) ** 1.6, 0, 0, 0, 0];
+  const beat = k.upTail ? PART.side : PART.swim, pat = k.pattern ? PATTERN[k.pattern] : 0, blunt = k.snout > 0.95 ? 7 : 2.6;
+  const swim = (z: number): Rig => [beat, Math.max(0, (L * 0.22 - z) / (L * 0.72)) ** 1.6, 0, 0, 0, 0];
   const beak = k.snout < 0.5;
   for (let i = 0; i <= n; i++) {
     const u = i / n, z = lerp(-L * 0.46, L * 0.46, u);
     const body = Math.sin(Math.min(1, u * 1.02) ** 0.78 * Math.PI) ** 0.75, nose = u > 0.86 ? lerp(1, beak ? 0.45 : k.snout, (u - 0.86) / 0.14) : 1;
-    const e = beak ? Math.max(u > 0.97 ? 0.1 : 0.12, body * nose) : Math.max(0.12, u < 0.6 ? body : Math.sqrt(Math.max(0.02, 1 - ((u - 0.6) / 0.405) ** 2.6)));
+    const e = beak ? Math.max(u > 0.97 ? 0.1 : 0.12, body * nose) : Math.max(0.12, u < 0.41 ? body : Math.sqrt(Math.max(0.02, 1 - ((u - 0.41) / 0.595) ** (blunt * 1.3))));
     rings.push({ p: [0, -D * 0.12 * u, z], rx: W * Math.max(0.05, e * (u < 0.25 ? 0.55 + u * 1.8 : 1)), ry: D * e, top: k.back, bot: k.belly, rig: swim(z) });
   }
   if (beak) rings.push({ p: [0, -D * 0.25, L * 0.5], rx: W * 0.2, ry: D * 0.13, top: k.back, bot: k.belly, rig: swim(1) }, { p: [0, -D * 0.27, L * 0.545], rx: W * 0.12, ry: D * 0.07, top: k.back, bot: k.belly, rig: swim(1) });
-  b.tube(rings, 14);
+  b.tube(rings, 14, pat);
+  if (k.horns === 'spear') b.limb([[0, -D * 0.12, L * 0.44], [0, -D * 0.05, L * 0.6], [0, D * 0.05, L * 0.95]], [0.045, 0.036, 0.006], 0xe6dcc0, swim(1), 6);
   const zd = -L * 0.02, H = k.horn ?? 0.3, zf = zd - (k.tail > 0.9 ? L * 0.16 : 0);
-  b.sheet([[0, D * 0.75, zf + H * 0.7], [0, D * 0.9 + H * 0.65, zf + H * 0.05], [0, D * 0.9 + H, zf - H * 0.4], [0, D * 0.85 + H * 0.4, zf - H * 0.25], [0, D * 0.75, zf - H * 0.3]], k.back, swim(zf));
+  if (H > 0) b.sheet([[0, D * 0.75, zf + H * 0.7], [0, D * 0.9 + H * 0.65, zf + H * 0.05], [0, D * 0.9 + H, zf - H * 0.4], [0, D * 0.85 + H * 0.4, zf - H * 0.25], [0, D * 0.75, zf - H * 0.3]], k.back, swim(zf));
   const zt = -L * 0.46, f = L * 0.125;
+  if (k.upTail) for (const [s, q] of [[1, 1.25], [-1, 0.85]]) b.sheet([[0, 0, zt + f * 0.7], [0, s * f * 0.75 * q, zt - f * 0.35], [0, s * f * 1.15 * q, zt - f * 0.85], [0, s * f * 0.5 * q, zt - f * 0.4], [0, 0, zt - f * 0.2]], k.back, swim(zt));
   for (const s of [-1, 1]) {
-    b.sheet([[0, 0, zt + f * 0.5], [s * f * 0.7, 0, zt - f * 0.1], [s * f * 1.15, 0, zt - f * 0.65], [s * f * 0.5, 0, zt - f * 0.45], [0, 0, zt - f * 0.25]], k.back, swim(zt));
-    const whale = k.tail > 0.9, F = L * (whale ? 0.27 : 0.12), zp = L * 0.2;
+    if (!k.upTail) b.sheet([[0, 0, zt + f * 0.5], [s * f * 0.7, 0, zt - f * 0.1], [s * f * 1.15, 0, zt - f * 0.65], [s * f * 0.5, 0, zt - f * 0.45], [0, 0, zt - f * 0.25]], k.back, swim(zt));
+    const whale = k.tail > 0.9, F = L * (k.fins ?? (whale ? 0.27 : 0.12)), zp = L * 0.2;
     b.sheet([[s * W * 0.75, -D * 0.4, zp + F * 0.22], [s * (W * 0.8 + F * 0.6), -D * 0.4 - F * 0.35, zp + F * 0.02], [s * (W * 0.8 + F * 0.85), -D * 0.4 - F * 0.5, zp - F * 0.35], [s * (W * 0.8 + F * 0.4), -D * 0.4 - F * 0.3, zp - F * 0.28], [s * W * 0.75, -D * 0.45, zp - F * 0.18]], k.legs, swim(zp));
     if (k.face !== undefined) b.limb([[s * W * 0.68, D * 0.28, L * 0.3], [s * W * 0.86, D * 0.26, L * 0.345], [s * W * 0.62, D * 0.22, L * 0.395]], [0.05, 0.2, 0.05], k.face, swim(1), 6); // the orca's eye patch
   }
@@ -251,12 +267,75 @@ function penguin(b: Builder, k: AnimalLook): void {
 }
 
 function seal(b: Builder, k: AnimalLook): void {
-  const { len: L, deep: D, wide: W } = k, pat = k.pattern ? PATTERN[k.pattern] : 0;
-  const ring = (u: number, y: number, r: number): Ring => ({ p: [0, y, lerp(-L / 2, L / 2, u)], rx: W * r, ry: D * r, top: k.back, bot: k.belly, rig: u > 0.6 ? [PART.neck, (u - 0.6) * 2.5, D, L * 0.1, 0, 0] : u < 0.3 ? [PART.tail, (0.3 - u) * 3, D * 0.4, -L * 0.2, 0, 0] : BODY });
+  const { len: L, deep: D, wide: W } = k, pat = k.pattern ? PATTERN[k.pattern] : 0, q = D / 0.27;
+  const ring = (u: number, y: number, r: number): Ring => ({ p: [0, y * q, lerp(-L / 2, L / 2, u)], rx: W * r, ry: D * r, top: k.back, bot: k.belly, rig: u > 0.6 ? [PART.neck, (u - 0.6) * 2.5, D, L * 0.1, 0, 0] : u < 0.3 ? [PART.tail, (0.3 - u) * 3, D * 0.4, -L * 0.2, 0, 0] : BODY });
   b.tube([ring(0, 0.07, 0.18), ring(0.1, 0.11, 0.4), ring(0.3, 0.2, 0.78), ring(0.5, 0.27, 1), ring(0.68, 0.33, 0.88), ring(0.8, 0.44, 0.6), ring(0.88, 0.53, 0.5), ring(0.95, 0.54, 0.45), ring(1.01, 0.51, 0.28), ring(1.03, 0.5, 0.12)], 12, pat);
   for (const s of [-1, 1]) {
     b.sheet([[s * W * 0.75, D * 0.6, L * 0.2], [s * W * 1.35, 0.02, L * 0.17], [s * W * 1.5, 0.01, L * 0.06], [s * W * 0.8, D * 0.4, L * 0.08]], k.legs, BODY);
-    b.sheet([[0, 0.08, -L * 0.48], [s * W * 0.55, 0.06, -L * 0.62], [s * W * 0.15, 0.06, -L * 0.6]], k.legs, [PART.tail, 1, D * 0.4, -L * 0.2, 0, 0]);
-    b.limb([[s * W * 0.36, 0.6, L * 0.425], [s * W * 0.46, 0.6, L * 0.435]], [0.028, 0.018], 0x0a0a0a, [PART.neck, 0.85, D, L * 0.1, 0, 0], 5);
+    b.sheet([[0, 0.08, -L * 0.48], [s * W * 0.55, 0.06, -L * 0.6], [s * W * 0.15, 0.06, -L * 0.6]], k.legs, [PART.tail, 1, D * 0.4, -L * 0.2, 0, 0]);
+    if (k.horns === 'tusks') b.limb([[s * W * 0.2, 0.46 * q, L * 0.5], [s * W * 0.24, 0.46 * q - k.horn! * 0.5, L * 0.52], [s * W * 0.2, 0.46 * q - k.horn!, L * 0.49]], [0.04, 0.033, 0.01], 0xeee6d0, [PART.neck, 0.9, D, L * 0.1, 0, 0], 6);
+    b.limb([[s * W * 0.36, 0.6 * q, L * 0.425], [s * W * 0.46, 0.6 * q, L * 0.435]], [0.028 * q, 0.018 * q], 0x0a0a0a, [PART.neck, 0.85, D, L * 0.1, 0, 0], 5);
   }
+}
+
+/** Sea turtles: the origin is the middle of the body, like fish. */
+function turtle(b: Builder, k: AnimalLook): void {
+  const { len: L, deep: D, wide: W } = k, rings: Ring[] = [];
+  for (let i = 0; i <= 8; i++) { const u = i / 8, e = Math.sin(lerp(0.1, Math.PI - 0.16, u ** 0.85)) ** 0.7; rings.push({ p: [0, 0, lerp(-L * 0.42, L * 0.36, u)], rx: W * e, ry: D * e, top: k.back, bot: k.belly }); }
+  b.tube(rings, 14, k.pattern ? PATTERN[k.pattern] : 0);
+  const R = k.headR, z = L * 0.34;
+  b.tube([{ p: [0, 0, z - R], rx: R * 0.7, ry: R * 0.7, top: k.headC, bot: k.belly }, { p: [0, D * 0.12, z + R], rx: R, ry: R * 0.9, top: k.headC, bot: k.belly }, { p: [0, D * 0.12, z + k.head * 0.85], rx: R * 0.75, ry: R * 0.7, top: k.headC, bot: k.belly }, { p: [0, 0, z + k.head * 1.1], rx: R * 0.25, ry: R * 0.3, top: k.headC }], 8);
+  for (const s of [-1, 1]) {
+    b.limb([[s * R * 0.75, D * 0.25, z + k.head * 0.55], [s * R * 0.98, D * 0.25, z + k.head * 0.55]], [0.018, 0.012], 0x0c0a08, BODY, 5);
+    const flip = (w: number): Rig => [PART.swim, w, 0, 0, 0, 0], F = L * 0.55;
+    // Two sheets per flipper, so that it bends.
+    b.sheet([[s * W * 0.6, -D * 0.1, L * 0.27], [s * (W * 0.7 + F * 0.4), -D * 0.1, L * 0.3], [s * (W * 0.7 + F * 0.42), -D * 0.1, L * 0.12], [s * W * 0.75, -D * 0.1, L * 0.1]], k.legs, flip(0.6));
+    b.sheet([[s * (W * 0.7 + F * 0.4), -D * 0.1, L * 0.3], [s * (W * 0.7 + F * 0.8), -D * 0.1, L * 0.12], [s * (W * 0.7 + F), -D * 0.1, -L * 0.1], [s * (W * 0.7 + F * 0.42), -D * 0.1, L * 0.12]], k.legs, flip(0.6));
+    b.sheet([[s * W * 0.35, -D * 0.1, -L * 0.3], [s * W * 0.8, -D * 0.1, -L * 0.42], [s * W * 0.75, -D * 0.1, -L * 0.58], [s * W * 0.3, -D * 0.1, -L * 0.42]], k.legs, flip(0.3));
+  }
+}
+
+/** Ostrich and relatives: h is the height of the back. */
+function strider(b: Builder, k: AnimalLook): THREE.BufferGeometry {
+  const { h, len: L, deep: D, wide: W } = k, plume = k.tuft ?? k.back, yc = h - D, small = h < 0.5;
+  b.tube([
+    { p: [0, yc + D * 0.25, -L * 0.5], rx: W * 0.25, ry: D * 0.25, top: plume },
+    { p: [0, yc + D * 0.12, -L * 0.36], rx: W * 0.72, ry: D * 0.72, top: k.back, bot: k.belly },
+    { p: [0, yc, -L * 0.1], rx: W, ry: D, top: k.back, bot: k.belly },
+    { p: [0, yc, L * 0.18], rx: W * 0.93, ry: D * 0.92, top: k.back, bot: k.belly },
+    { p: [0, yc + D * 0.15, L * 0.38], rx: W * 0.6, ry: D * 0.62, top: k.back, bot: k.belly },
+    { p: [0, yc + D * 0.3, L * 0.5], rx: k.neckR * 1.2, ry: k.neckR * 1.3, top: k.back, bot: k.belly },
+  ], 12);
+  const ny = yc + D * 0.25, nz = L * 0.42, cu = Math.cos(k.up), su = Math.sin(k.up), N = (u: number): Rig => [PART.neck, u, ny, nz, 0, 0];
+  // A slightly S-shaped neck.
+  const at = (u: number): V3 => [0, ny + su * k.neck * u, nz + cu * k.neck * u + Math.sin(u * Math.PI * 1.5) * k.neck * 0.07];
+  const R = k.headR, t = at(1), feathered = k.headC === k.back || small;
+  b.tube([0, 0.2, 0.45, 0.75, 1].map((u) => ({ p: at(u), rx: k.neckR * lerp(1.5, 0.85, Math.min(1, u * 2)), ry: k.neckR * lerp(1.6, 0.85, Math.min(1, u * 2)), top: u < 0.15 || feathered ? k.back : k.headC, rig: N(u) })), 8);
+  const beak = Math.max(0.02, k.head - R * 2), HEAD = N(1), droop = small ? 0.45 : 0.12;
+  b.tube([{ p: [0, t[1], t[2] - R], rx: R * 0.4, ry: R * 0.4, top: k.headC, rig: HEAD }, { p: [0, t[1] + R * 0.25, t[2]], rx: R * 0.95, ry: R, top: k.headC, rig: HEAD }, { p: [0, t[1] + R * 0.15, t[2] + R], rx: R * 0.7, ry: R * 0.65, top: k.headC, rig: HEAD }], 8);
+  b.limb([[0, t[1] + R * 0.12, t[2] + R * 0.8], [0, t[1] - beak * droop * 0.5, t[2] + R + beak * 0.5], [0, t[1] - beak * droop, t[2] + R + beak]], [R * (small ? 0.35 : 0.55), R * (small ? 0.2 : 0.42), R * 0.12], k.face ?? k.legs, HEAD, 6);
+  for (const s of [-1, 1]) b.limb([[s * R * 0.75, t[1] + R * 0.45, t[2] + R * 0.35], [s * R * 1.02, t[1] + R * 0.45, t[2] + R * 0.35]], [R * 0.24, R * 0.15], 0x0c0a08, HEAD, 6);
+  if (k.horn) { // the cassowary's casque and red wattles
+    b.sheet([[0, t[1] + R * 0.6, t[2] + R], [0, t[1] + R + k.horn * 0.8, t[2] + R * 0.5], [0, t[1] + R + k.horn, t[2] - R * 0.4], [0, t[1] + R * 0.6, t[2] - R]], 0x8a7a5a, HEAD);
+    const w = at(0.45);
+    b.limb([[0, w[1], w[2] + k.neckR], [0, w[1] - 0.1, w[2] + k.neckR * 1.4], [0, w[1] - 0.17, w[2] + k.neckR * 1.3]], [0.022, 0.03, 0.01], 0xc83020, N(0.45), 5);
+  }
+  // Drooping wings and tail plumes.
+  if (!small) for (const s of [-1, 1]) {
+    b.sheet([[s * W * 0.9, yc + D * 0.55, L * 0.2], [s * W * 1.12, yc + D * 0.1, L * 0.12], [s * W * 1.12, yc - D * 0.3, -L * 0.25], [s * W * 0.95, yc + D * 0.1, -L * 0.42], [s * W * 0.7, yc + D * 0.6, -L * 0.25]], k.back, BODY);
+    b.sheet([[s * W * 1.12, yc - D * 0.3, -L * 0.25], [s * W * 1.05, yc - D * 0.5, -L * 0.42], [s * W * 0.95, yc + D * 0.1, -L * 0.42]], plume, BODY);
+  }
+  for (let i = -2; k.tail > 0 && i <= 2; i++) b.sheet([[i * W * 0.12, yc + D * 0.55, -L * 0.38], [i * W * 0.2 - W * 0.12, yc + D * 0.3, -L * 0.5 - k.tail * 0.6], [i * W * 0.24, yc - D * 0.15, -L * 0.5 - k.tail], [i * W * 0.2 + W * 0.12, yc + D * 0.3, -L * 0.5 - k.tail * 0.6]], plume, [PART.tail, 0.3, yc, -L * 0.4, 0, 0]);
+  // Two legs: the visible joint is the ankle and bends backward.
+  const y = yc - D * 0.45, r = k.leg, knee = y * 0.52;
+  for (const s of [-1, 1]) {
+    const x = s * W * 0.5, ph = s > 0 ? 0 : 0.5, rig: Rig = [PART.leg, ph, y, 0, knee, ph];
+    b.limb([[x, y + D * 0.35, 0], [x, y, 0.02 * h], [x, lerp(y, knee, 0.55), 0], [x, knee, -h * 0.05], [x, knee * 0.5, -h * 0.03], [x, r * 0.6, 0]], [r * 1.6, r * 2.3, r * 1.4, r * 0.95, r * 0.7, r * 0.7], [k.back, k.back, k.legs, k.legs, k.legs, k.legs], rig, 7);
+    for (const a of [-0.45, 0, 0.45]) b.limb([[x, r * 0.5, -r * 0.4], [x + Math.sin(a) * r * 2, r * 0.4, Math.cos(a) * r * 2], [x + Math.sin(a) * r * 3.4, r * 0.15, Math.cos(a) * r * 3.4]], [r * 0.5, r * 0.4, r * 0.15], k.legs, rig, 5);
+  }
+  const g = b.done(), dy = t[1] - beak * droop - ny, dz = t[2] + R + beak - nz;
+  let bow = 0;
+  while (bow < 2.4 && ny + dy * Math.cos(bow) - dz * Math.sin(bow) > 0.03) bow += 0.02;
+  g.userData = { bow, leg: y };
+  return g;
 }
