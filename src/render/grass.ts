@@ -91,6 +91,7 @@ export class Grass {
     const material = new THREE.MeshStandardMaterial({ roughness: 0.9, side: THREE.DoubleSide });
     return patchMaterial(material, {
       cacheKey: 'vg-grass',
+      weathered: 0.6,
       vertexHeader: /* glsl */ `attribute vec4 gOff; attribute vec4 gCol; attribute float kind; varying vec3 vGrassCol;`,
       vertexBegin: /* glsl */ `
         {
@@ -101,7 +102,7 @@ export class Grass {
           p.xz *= mix(0.3, 1.0, vgFade);
           float hh = p.y * p.y;
           float gust = sin(uTime * 0.6 + gOff.x * 0.02) * 0.5 + 0.5;
-          p.x += (sin(uTime * 2.1 + gOff.x * 0.35 + gOff.z * 0.21) * 0.25 + gust * 0.35) * hh;
+          p.x += (sin(uTime * 2.1 + gOff.x * 0.35 + gOff.z * 0.21) * 0.25 + gust * 0.35 * uWind) * hh * (0.6 + 0.4 * uWind);
           p.z += sin(uTime * 1.7 + gOff.z * 0.31) * 0.18 * hh;
           float c = cos(gOff.w), s = sin(gOff.w);
           transformed = vec3(c * p.x - s * p.z, p.y, s * p.x + c * p.z) + gOff.xyz;
