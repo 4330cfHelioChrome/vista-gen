@@ -2,6 +2,7 @@ import * as THREE from 'three';
 import { atmo, patchMaterial } from './atmosphere.ts';
 import { SPECIES, MODELS, VARIANTS, YOUNG_VARIANTS, stageOf } from '../world/species.ts';
 import { RUN, type Flora } from '../world/tileBuilder.ts';
+import { crownTops } from './perches.ts';
 
 /** Procedural models, grown in a worker on first use and shared by every Vegetation set. */
 const models = new Map<number, THREE.BufferGeometry | null>();
@@ -25,6 +26,18 @@ function model(species: number, variant: number, lod: number): THREE.BufferGeome
   }
   grower.postMessage({ key, species, model: variant, lod });
   return null;
+}
+
+const tops = new Map<number, THREE.Vector3[]>();
+/** Spots for birds on a full model (`key` as in Flora.runs), or null while the model is still being grown. */
+export function modelTops(key: number): THREE.Vector3[] | null {
+  let t = tops.get(key);
+  if (!t) {
+    const g = model(Math.floor(key / MODELS), key % MODELS, 0);
+    if (!g) return null;
+    tops.set(key, (t = crownTops(g.getAttribute('position'))));
+  }
+  return t;
 }
 
 /**
