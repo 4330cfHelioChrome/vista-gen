@@ -12,6 +12,11 @@ realistic terrain. It can also load **real places on Earth**.
 - **World: Real Earth** loads real terrain at 1:1 scale, for any place between 60 S and 84 N: pick one
   of 26 landmarks, or enter `latitude, longitude` or a map link containing `@lat,lon`. Teleport picks
   a random landmark. Height scale: 1x (true) to 3x.
+- **World map**: choosing Real Earth opens a map of the world. Click or tap any place (or a yellow landmark
+  dot), check its height and climate, then **Go here**. Drag, scroll or pinch to move and zoom; arrow keys,
+  `+` / `-`, Space (choose the middle) and Enter work too. A blue arrow shows where you are. **Choose on
+  the world map** in the panel opens it again. It is painted in the browser from the same elevation and
+  climate data as the terrain, so it needs no map service or key.
 - **Untouched nature**: no cities, roads or farmland. Real temperature and rain choose the biomes, so a
   place shows the vegetation that would grow there without people; the vegetation year, seed spread,
   fires and so on work as in generated worlds. The tree line follows the warmest month (10 C).
@@ -308,6 +313,8 @@ src/audio/calls.ts         Recipes for all animal calls and the synthesizer
 src/audio/soundscape.ts    Plays calls in 3D: direction, distance, delay, echo; weather loops
 src/audio/weatherSounds.ts Synthesizes noise, hail and thunder
 src/world/earth.ts         Real terrain: elevation tiles, climate -> biome axes, sea and lakes
+src/world/mapView.ts       World map math: projection, zoom, tiles, colors
+src/ui/worldMap.ts         World map window: painting, names, input, choosing a place
 src/world/places.ts        Landmark list with viewpoints
 src/world/png.ts           Small PNG reader with exact values (heights are stored as colors)
 src/world/traits.ts        Life traits per species: seed radius, growth, life span, vigor, fire resistance
@@ -330,9 +337,12 @@ src/render/grass.ts        Instanced grass tufts and flowers near the camera
 src/controls/flyControls.ts  Free-flight camera
 scripts/preview-map.ts     Top-down map renderer (Node)
 scripts/bake-earth.py      Makes the two maps in public/earth/ (Python; only needed to update them)
+scripts/bake-map.py        Makes names.json (Python; only needed to update it)
+public/earth/names.json    Country and city names and borders for the world map
 public/earth/climate.png   World map of temperature and rain
 public/earth/land.png      World map of sea / coast / inland
 tests/earth.test.ts        Tests for Real Earth
+tests/map.test.ts          Tests for the world map
 tests/birds.test.ts        Tests for bird habitats, models, flight, perching and nests
 tests/animals.test.ts      Tests for animal habitats, models, movement and all calls
 tests/landscape.test.ts    Tests for plant models, traits, biomes, playas, rivers and water plants
@@ -362,7 +372,7 @@ licenses/PHOTON_LICENSE.txt  License of Photon Shaders (water code adapted from 
   AWS Open Data, built from SRTM, GMTED2010, NED / 3DEP, ETOPO1, EU-DEM, ArcticDEM, LINZ and others:
   [full attribution](https://github.com/tilezen/joerd/blob/master/docs/attribution.md).
 - **Climate**: NASA POWER project (MERRA-2 climatology), NASA Langley Research Center.
-- **Coastlines**: [Natural Earth](https://www.naturalearthdata.com/) (public domain).
+- **Coastlines, names and borders**: [Natural Earth](https://www.naturalearthdata.com/) (public domain).
 
 ### Credits and references
 
@@ -397,6 +407,7 @@ GitHub Actions**.
 
 ## Changelog
 
+- **v0.16** - World map to choose any place on Earth by click or tap.
 - **v0.15** - Weather: 14 kinds that follow the climate or are picked by hand, with rain, snow, hail, fog, lightning, rainbow, wet and snowy ground, wind and synthesized sounds.
 - **v0.14** - Natural cliffs: neighboring karst towers no longer meet in sheer breaks, walls get scree, ledges and rounded tops, mountain gorges slope down to the river, rock is textured from the side with layers and joints, no more saw-tooth edges. The shape of karst and river valleys changes for every seed.
 - **v0.13** - Optimization: adaptive resolution, reversed depth buffer, baked shader noise, one shadow map per frame, half the ground memory, about 15 % faster tile building. In a software renderer (no GPU at hand) frames took roughly 40-55 % less time in eight test scenes; the look is unchanged.
