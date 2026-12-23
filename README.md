@@ -230,6 +230,21 @@ realistic terrain. It can also load **real places on Earth**.
   image-based lighting captured from the sky, aerial-perspective fog that takes the sky's
   color, wet sand, procedural bump detail, ACES tone mapping, subtle bloom.
 
+### Weather
+- **14 kinds**: clear, partly cloudy, overcast, fog, drizzle, rain, shower, monsoon rain, sun shower
+  (with a double rainbow opposite the sun), thunderstorm, hail, sleet, heavy snow, blizzard.
+- **Auto** (default) picks what fits the temperature and moisture of the land below and changes every few
+  minutes: deserts stay clear, jungles get monsoon rain, cold land gets snow. A weather picked in the
+  panel stays, and is part of the shared link. There are no seasons and no live weather data.
+- **Changes fade over 20 s**: clouds, light, shadows, mist and wind together. The cloud slider overrides
+  the clouds until the weather changes.
+- **Ground and water**: rain darkens the ground and fills puddles, snow settles on ground and plants and melts
+  later, drops splash and draw rings on water, hailstones bounce and lie there for a while. Wind
+  bends plants and raises the sea.
+- **Lightning** lights up clouds and land; thunder follows at the speed of sound (3 s per km). Flashes are
+  weak if the system asks for reduced motion.
+- **Sound** of rain, wind, hail and thunder is synthesized. In heavy weather fewer birds fly.
+
 ### App
 - Free camera, seed input, random seed, teleport, shareable links, screenshots.
 
@@ -248,7 +263,7 @@ realistic terrain. It can also load **real places on Earth**.
 | H | Hide / show UI |
 | P | Screenshot |
 
-URL hash stores the view: `#seed=vista&x=…&y=…&z=…&yaw=…&pitch=…&t=…&yr=…` (`t` = hour, `yr` = vegetation year) (use **Copy link**).
+URL hash stores the view: `#seed=vista&x=…&y=…&z=…&yaw=…&pitch=…&t=…&yr=…&w=…` (`t` = hour, `yr` = vegetation year, `w` = weather, missing = auto) (use **Copy link**).
 Real places use `#earth=lat,lon&hs=1&…` instead of `seed` (`hs` = height scale); `x` / `z` are meters east / south of that place.
 
 ## Run locally
@@ -266,7 +281,7 @@ npm run dev
 Open the printed `http://localhost:5173` URL. Other scripts:
 
 - `npm run build` — type-check and build the static site into `dist/`.
-- `npm test` — tests of the Real Earth data handling, the birds, the animals and their calls (Node's built-in test runner, offline).
+- `npm test` — tests of the Real Earth data handling, the birds, the animals and their calls, the weather (Node's built-in test runner, offline).
 - `npm run preview` — serve `dist/` locally.
 - `npm run preview-map -- <seed> <sizeKm> <out.png> [year] [x] [z]` — render a top-down biome map of a seed
   (for tuning the generator without a browser).
@@ -281,6 +296,7 @@ src/world/noise.ts         Seeded PRNG, simplex fBm / ridged noise helpers
 src/world/biomes.ts        Biome table (climate center, grass / foliage / patch colors, species mix, terrain shaping)
 src/world/species.ts       Plant species table (kind, leaf color, foliage tint, impostor shape)
 src/world/generator.ts     Height + climate function: continents, mountains, rivers, dunes, mesas
+src/world/weather.ts       Kinds of weather, their climates, fading, wet and snowy ground
 src/world/birdSpecies.ts   Bird kinds: habitat, group size, flight style, shape and colors
 src/world/animalSpecies.ts Animal kinds: habitat, continents, herd size, gait, body measures and colors
 src/render/birds.ts        Bird models, wing animation, flight and resting
@@ -289,7 +305,8 @@ src/render/nests.ts        Nests with eggs and chicks
 src/render/animalModel.ts  Builds animal bodies from their measures
 src/render/animals.ts      Herd behavior, walking animation, coat patterns, whale spray
 src/audio/calls.ts         Recipes for all animal calls and the synthesizer
-src/audio/soundscape.ts    Plays calls in 3D: direction, distance, delay, echo
+src/audio/soundscape.ts    Plays calls in 3D: direction, distance, delay, echo; weather loops
+src/audio/weatherSounds.ts Synthesizes noise, hail and thunder
 src/world/earth.ts         Real terrain: elevation tiles, climate -> biome axes, sea and lakes
 src/world/places.ts        Landmark list with viewpoints
 src/world/png.ts           Small PNG reader with exact values (heights are stored as colors)
@@ -303,6 +320,7 @@ src/render/terrainMaterial.ts  Terrain shader: detail noise, rock, snow, strata,
 src/render/atmosphere.ts   Shared uniforms + shader patch: fog, earth curvature, noise texture
 src/render/autoResolution.ts  Adaptive resolution: picks the render scale from frame times
 src/render/sky.ts          Sky, sun/moon light, stars, environment (IBL) capture
+src/render/precipitation.ts  Rain, snow, hail, splashes, lightning bolts
 src/render/water.ts        Sea waves, river flow, water optics (Photon-based), seabed depth field
 src/render/treeGen.ts      Procedural plant generator (skeleton growth, foliage, bark)
 src/render/model.worker.ts Web Worker entry that runs treeGen off the main thread
@@ -319,7 +337,8 @@ tests/birds.test.ts        Tests for bird habitats, models, flight, perching and
 tests/animals.test.ts      Tests for animal habitats, models, movement and all calls
 tests/landscape.test.ts    Tests for plant models, traits, biomes, playas, rivers and water plants
 tests/performance.test.ts  Tests for the adaptive resolution and the compact tile format
-docs/superpowers/          Design and plan of Real Earth
+tests/weather.test.ts      Tests for climates, fading, lightning and thunder
+docs/superpowers/          Designs and plans of Real Earth and the weather
 public/favicon.svg         Site icon: a 'V' drawn as contour lines with a sun (copied as-is by Vite)
 .github/workflows/deploy.yml  Builds and deploys to GitHub Pages
 licenses/PHOTON_LICENSE.txt  License of Photon Shaders (water code adapted from it)
@@ -378,6 +397,7 @@ GitHub Actions**.
 
 ## Changelog
 
+- **v0.15** - Weather: 14 kinds that follow the climate or are picked by hand, with rain, snow, hail, fog, lightning, rainbow, wet and snowy ground, wind and synthesized sounds.
 - **v0.14** - Natural cliffs: neighboring karst towers no longer meet in sheer breaks, walls get scree, ledges and rounded tops, mountain gorges slope down to the river, rock is textured from the side with layers and joints, no more saw-tooth edges. The shape of karst and river valleys changes for every seed.
 - **v0.13** - Optimization: adaptive resolution, reversed depth buffer, baked shader noise, one shadow map per frame, half the ground memory, about 15 % faster tile building. In a software renderer (no GPU at hand) frames took roughly 40-55 % less time in eight test scenes; the look is unchanged.
 - **v0.12** - Trees and landforms studied from Still Life: 16 more plants, umbrella crowns, buttresses, lianas and snags; 22 more biomes (85); bedrock bands, playas, painted hills, river bluffs, flooded land; regional rock colors. Fixed: streaks and blocks on the ground far from the origin.
