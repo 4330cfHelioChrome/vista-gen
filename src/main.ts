@@ -24,6 +24,8 @@ import { Water } from './render/water.ts';
 import { Grass } from './render/grass.ts';
 import { Impostors } from './render/impostors.ts';
 import { zones, type Zones } from './world/tileBuilder.ts';
+import { Precipitation, DROPS } from './render/precipitation.ts';
+import { WEATHERS, Weather, celsius, type Look } from './world/weather.ts';
 import { SkySystem } from './render/sky.ts';
 import { AutoResolution } from './render/autoResolution.ts';
 import { FlyControls } from './controls/flyControls.ts';
@@ -178,6 +180,10 @@ vegetation.group.renderOrder = -2;
 grass.mesh.renderOrder = flowers.mesh.renderOrder = -1;
 const sky = new SkySystem(renderer, scene);
 const controls = new FlyControls(camera, canvas);
+const weather = new Weather();
+const precipitation = new Precipitation();
+scene.add(precipitation.group);
+precipitation.onThunder = (d) => sound.thunder(d);
 
 let world: TerrainSource = new World(0);
 /** Set while a real place is shown. */
@@ -196,6 +202,7 @@ function shareUrl(): string {
   const q = new URLSearchParams({
     ...(earth ? { earth: `${earth.cfg.lat},${earth.cfg.lon}`, hs: String(earth.cfg.exag) } : { seed: seedText }), x: p.x.toFixed(0), y: p.y.toFixed(0), z: p.z.toFixed(0),
     yaw: controls.yaw.toFixed(3), pitch: controls.pitch.toFixed(3), t: sky.time.toFixed(2), yr: year.toFixed(0),
+    ...(weather.mode === 'auto' ? {} : { w: weather.mode }),
   });
   return `${location.origin}${location.pathname}#${q}`;
 }
@@ -236,9 +243,12 @@ function setSeed(text: string, keepPosition = false): void {
   birds.clear(); animals.clear();
   showWorldRows();
   if (!keepPosition) findSpawn();
+  arrived = true;
 }
 
 // ---------------------------------------------------------------- real places
+/** Set after a jump to another place: its weather is already there, without a fade. */
+let arrived = true;
 /** Counts world changes: a place that finishes loading after the user left it is ignored. */
 let visit = 0;
 let lastPlace: { lat: number; lon: number } = PLACES[0];
@@ -281,6 +291,7 @@ async function setEarth(at: { lat: number; lon: number } | Place, exag: number, 
   const [complete] = await Promise.all([loadAround(w, x, z), loadAround(w, 0, 0)]);
   if (mine !== visit) return;
   loading = arriving = false;
+  arrived = true;
   loadedAt.set(x, 0, z);
   retryAt = complete ? Infinity : performance.now() + 5000;
   worldVersion++;
@@ -415,6 +426,7 @@ function applyQuality(q: string): void {
   makeCSM(q);
   birds.maxFlocks = FLOCKS[q] ?? FLOCKS.medium;
   animals.maxHerds = HERDS[q] ?? HERDS.medium;
+  precipitation.count = DROPS[q] ?? DROPS.medium;
   terrain.invalidate();
 }
 $<HTMLSelectElement>('quality').onchange = (e) => applyQuality((e.target as HTMLSelectElement).value);
@@ -425,13 +437,12 @@ let loudness = 0.6; // before muting
 volume.oninput = () => { sound.volume = Number(volume.value); if (sound.volume) loudness = sound.volume; };
 function mute(): void { sound.volume = sound.volume ? 0 : loudness; volume.value = String(sound.volume); toast(sound.volume ? 'Sound on' : 'Sound off'); }
 const clouds = $<HTMLInputElement>('clouds');
-const skyU = (sky.sky.material as THREE.ShaderMaterial).uniforms;
-clouds.value = String(skyU.cloudCoverage.value);
-clouds.oninput = () => {
-  const c = Number(clouds.value);
-  skyU.cloudCoverage.value = c;
-  skyU.cloudDensity.value = c < 0.02 ? 0 : 0.55;
-};
+/** Cloud cover chosen with the slider; the next change of weather takes over again. */
+let ownClouds: { cover: number; kind: string } | null = null;
+clouds.oninput = () => { ownClouds = { cover: Number(clouds.value), kind: weather.kind.id }; };
+const weatherList = $<HTMLSelectElement>('weather');
+for (const w of WEATHERS) weatherList.add(new Option(w.name, w.id));
+weatherList.onchange = () => { ownClouds = null; weather.set(weatherList.value, ...climateHere()); };
 $('share').onclick = async () => {
   const url = shareUrl();
   history.replaceState(null, '', url);
@@ -446,6 +457,7 @@ $('teleport').onclick = () => {
   const a = Math.random() * Math.PI * 2, d = 15000 + Math.random() * 40000;
   findSpawn(camera.position.x + Math.cos(a) * d, camera.position.z + Math.sin(a) * d);
   controls.velocity.set(0, 0, 0);
+  arrived = true;
 };
 function screenshot(): void {
   const scaled = autoRes.scale < 1;
@@ -500,6 +512,7 @@ window.addEventListener('resize', resize);
     const known = PLACES.find((p) => p.lat === at.lat && p.lon === at.lon);
     setEarth(known ?? at, Math.min(3, Math.max(1, Number(h.hs) || 1)), 'x' in h);
   }
+  if (h.w) weatherList.value = weather.set(h.w, 10, 0.5);
   if (h.t) sky.time = Number(h.t);
   timeInput.value = String(sky.time);
   resize();
@@ -587,6 +600,36 @@ const wildWorld: AnimalWorld = {
   },
 };
 
+// ---------------------------------------------------------------- weather
+/** Temperature (deg C) and moisture at the camera's ground. Real climates already are those on site. */
+function climateHere(): [number, number] { return [celsius(sample.t, earth ? 0 : sample.h), sample.m]; }
+/** What the camera sees: the weather, changed by its height in the mist and the cloud slider. */
+const seen: Look = { ...weather.now };
+let mistBase = 0;
+function updateWeather(dt: number, above: number): void {
+  const p = camera.position, ground = Math.max(sample.h, sample.water, 0), w = weather.now;
+  if (arrived && !arriving) { weather.settle(...climateHere()); mistBase = ground; arrived = false; }
+  else weather.update(dt, ...climateHere());
+  mistBase += (ground - mistBase) * Math.min(1, dt * 0.5);
+  Object.assign(seen, w);
+  if (ownClouds) { if (ownClouds.kind === weather.kind.id) seen.clouds = ownClouds.cover; else ownClouds = null; }
+  // Inside the mist the sky is gray too; flying up out of it, it clears.
+  const veiled = 1 - Math.exp((-4 * w.mist * Math.exp(-Math.max(0, p.y - mistBase) * w.thin)) / w.thin);
+  seen.gray = Math.max(w.gray, veiled);
+  seen.sun = w.sun * (1 - 0.7 * veiled * (1 - w.gray));
+  atmo.uMist.value.set(w.mist, w.thin, mistBase);
+  atmo.uWet.value = weather.wet; atmo.uSnowCover.value = weather.snow; atmo.uRain.value = w.rain; atmo.uWind.value = w.wind;
+  sky.look = seen;
+  // A closed cloud layer lights the land from all sides.
+  scene.environmentIntensity = 0.5 + 0.35 * seen.gray;
+  birds.activity = 1 - 0.85 * smoothstep(0.45, 1, w.rain + w.snow * 0.8 + w.hail + (w.wind - 1) * 0.12);
+  precipitation.update(dt, camera, controls.velocity, w, above, sky.skyLight, wildWorld.surface);
+  sky.flashLight = precipitation.flash;
+  const near = Math.exp(-Math.max(0, above) / 350);
+  sound.weather(w.rain * near, w.hail * near, Math.max(0, w.wind - 0.6) / 2.9, atmo.uTime.value);
+}
+weather.onBolt = () => precipitation.strike(camera.position, controls.yaw, groundAt);
+
 function frame(): void {
   clock.update();
   const real = clock.getDelta(), dt = Math.min(real, 0.1);
@@ -613,6 +656,7 @@ function frame(): void {
     animals.update(dt, p, controls.velocity, wildWorld, controls.yaw);
   }
   sound.listen(p, camera.getWorldDirection(viewDir));
+  updateWeather(dt, above);
   sky.update(dt, camera, scene, csm);
   csm?.update();
   scheduleShadows();
@@ -628,6 +672,8 @@ function frame(): void {
     statTimer = 0;
     if (sky.auto) timeInput.value = String(sky.time);
     timeLabel.textContent = fmtTime(sky.time);
+    $('weather-label').textContent = `${weather.kind.name} · ${climateHere()[0].toFixed(0)} °C`;
+    if (document.activeElement !== clouds) clouds.value = String(seen.clouds);
     if (document.activeElement !== yearInput || growing) yearInput.value = String(year);
     $('year-label').textContent = `${year.toFixed(0)} · ${climateLabel()}`;
     ecology.site(p.x, p.z, sample.t, sample.m, sample.v, sample.valley, year, site);
@@ -647,4 +693,4 @@ function frame(): void {
 requestAnimationFrame(frame);
 
 // Debug hook for automated screenshots.
-Object.assign(window, { __vista: { camera, controls, sky, terrain, world: () => world, setSeed, setEarth, PLACES, setYear, setGrowing, atmo, renderer, scene, autoRes, bloom, grass, impostors, birds, animals, sound, wild: wildWorld } });
+Object.assign(window, { __vista: { camera, controls, sky, terrain, world: () => world, setSeed, setEarth, PLACES, setYear, setGrowing, atmo, renderer, scene, autoRes, bloom, grass, impostors, birds, animals, sound, wild: wildWorld, weather, precipitation } });
