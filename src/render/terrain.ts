@@ -1,9 +1,11 @@
 import type { EarthConfig } from '../world/earth.ts';
 import * as THREE from 'three';
 import { WorkerPool } from '../world/workerPool.ts';
-import { FLORA_MAX_TILE, IMPOSTOR_MAX_TILE, type TileData } from '../world/tileBuilder.ts';
+import { FLORA_MAX_TILE, IMPOSTOR_MAX_TILE, RUN, type TileData } from '../world/tileBuilder.ts';
 import { START_YEAR } from '../world/ecology.ts';
-import type { Vegetation } from './vegetation.ts';
+import { modelTops, type Vegetation } from './vegetation.ts';
+import type { Tree } from './perches.ts';
+import { MODELS, SPECIES, stageOf } from '../world/species.ts';
 import type { Grass } from './grass.ts';
 import type { Impostors } from './impostors.ts';
 
@@ -95,6 +97,32 @@ export class Terrain {
 
   /** Tiles shown with stand-in data because a download failed. */
   get missing(): number { let n = 0; for (const t of this.tiles.values()) if (t.data?.missing) n++; return n; }
+
+  /**
+   * Grown trees within `r` meters of a point, for birds to sit on and animals to walk around.
+   * Null while the tile there is not ready or has no single trees (too far away).
+   */
+  trees(x: number, z: number, r: number): Tree[] | null {
+    const out: Tree[] = [];
+    let here = false;
+    for (const t of this.tiles.values()) {
+      if (!t.mesh?.visible || !t.data || t.x > x + r || t.x + t.size < x - r || t.z > z + r || t.z + t.size < z - r) continue;
+      if (t.size <= FLORA_MAX_TILE && x >= t.x && x < t.x + t.size && z >= t.z && z < t.z + t.size) here = true;
+      const { runs, matrix, life } = t.data.flora;
+      for (let i = 0; i < runs.length; i += RUN) {
+        const key = runs[i];
+        if (stageOf(key % MODELS) > 0 || SPECIES[Math.floor(key / MODELS)].kind !== 'tree') continue;
+        let tops: Tree['tops'] | null = null;
+        for (let k = runs[i + 1], end = k + runs[i + 2]; k < end; k++) {
+          const dx = matrix[k * 16 + 12] - x, dz = matrix[k * 16 + 14] - z;
+          if (dx * dx + dz * dz > r * r || life[k * 4] >= this.year || life[k * 4 + 1] < this.year) continue;
+          if (!(tops ??= modelTops(key))) break;
+          out.push({ m: matrix.subarray(k * 16, k * 16 + 16), life: life.subarray(k * 4, k * 4 + 4), tops });
+        }
+      }
+    }
+    return here ? out : null;
+  }
 
   /** True once the ground within `r` meters of the camera has no gaps. */
   covered(r: number): boolean {
