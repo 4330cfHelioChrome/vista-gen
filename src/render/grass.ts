@@ -126,7 +126,10 @@ export class Grass {
     this.geo.setAttribute('kind', this.base.getAttribute('kind'));
     this.geo.instanceCount = 0;
     if (this.mesh) this.mesh.geometry = this.geo;
-    old?.dispose();
+    if (old) {
+      for (const name of ['position', 'normal', 'kind']) old.deleteAttribute(name); // still in use
+      old.dispose();
+    }
     this.capacity = n;
     this.off = new THREE.InstancedBufferAttribute(new Float32Array(n * 4), 4);
     this.col = new THREE.InstancedBufferAttribute(new Float32Array(n * 4), 4);
