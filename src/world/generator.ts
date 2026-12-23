@@ -122,6 +122,7 @@ export class World {
     let dunes = 0, mesa = 0, flatten = 0, hills = 0, ponds = 0, shield = 0, playa = 0, mounds = 0;
     for (let i = 0; i < BIOMES.length; i++) {
       const wi = out.w[i];
+      if (wi === 0) continue;
       dunes += DUNES[i] * wi; mesa += MESA[i] * wi; flatten += FLATTEN[i] * wi; hills += HILLS[i] * wi; ponds += PONDS[i] * wi; shield += SHIELD[i] * wi; playa += PLAYA[i] * wi; mounds += MOUNDS[i] * wi;
     }
 
