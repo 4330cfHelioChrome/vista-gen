@@ -78,7 +78,6 @@ export interface TileData {
   foliage: Float32Array;
   /** x: height offset to the parent LOD surface (for geomorphing), y: tile size, z: lake / river water level (-1e4 when none). */
   morph: Float32Array;
-  index: Uint16Array;
   /** Lakes / rivers above sea level: local positions + indices (may be empty). */
   waterPos: Float32Array;
   waterIndex: Uint32Array;
@@ -93,6 +92,61 @@ export interface TileData {
   flowers: Float32Array;
   minY: number;
   maxY: number;
+}
+
+/** A tile as it is sent to the main thread: vertex data in compact GPU formats, about half the size. */
+export interface TileMesh extends Omit<TileData, 'normals' | 'ground' | 'rock' | 'params' | 'patch' | 'foliage' | 'morph'> {
+  /** xyz as normalized 16-bit integers (+ padding). */
+  normals: Int16Array;
+  /** Square roots (8 bits then spend their precision on dark colors, like sRGB): ground + wetness, rock + canopy, patch + coverage, foliage + snow. */
+  ground: Uint8Array;
+  rock: Uint8Array;
+  patch: Uint8Array;
+  foliage: Uint8Array;
+  /** As in TileData, plus w: strata. */
+  morph: Float32Array;
+}
+
+export function packTile({ normals, ground, rock, params, patch, foliage, morph, ...rest }: TileData): TileMesh {
+  const n = normals.length / 3;
+  const N = new Int16Array(n * 4), G = new Uint8Array(n * 4), K = new Uint8Array(n * 4), P = new Uint8Array(n * 4), L = new Uint8Array(n * 4), O = new Float32Array(n * 4);
+  const root = (v: number) => (v <= 0 ? 0 : v >= 1 ? 255 : (Math.sqrt(v) * 255 + 0.5) | 0);
+  for (let i = 0; i < n; i++) {
+    const a = i * 3, b = i * 4;
+    for (let c = 0; c < 3; c++) {
+      N[b + c] = Math.round(normals[a + c] * 32767);
+      G[b + c] = root(ground[a + c]); K[b + c] = root(rock[a + c]); L[b + c] = root(foliage[a + c]);
+      P[b + c] = root(patch[b + c]); O[b + c] = morph[a + c];
+    }
+    K[b + 3] = root(params[b]); L[b + 3] = root(params[b + 1]); O[b + 3] = params[b + 2]; G[b + 3] = root(params[b + 3]); P[b + 3] = root(patch[b + 3]);
+  }
+  return { ...rest, normals: N, ground: G, rock: K, patch: P, foliage: L, morph: O };
+}
+
+const R1 = TILE_RES + 1;
+/** Grid vertices along the four edges, which the skirts hang from. */
+const EDGE = Array.from({ length: 4 * R1 }, (_, e) => {
+  const k = e % R1;
+  return [k, TILE_RES * R1 + k, k * R1, k * R1 + TILE_RES][Math.floor(e / R1)];
+});
+/** Triangles of a tile (grid + skirts): the same for every tile. */
+export function tileIndex(): Uint16Array {
+  const R = TILE_RES, idx: number[] = [];
+  for (let j = 0; j < R; j++) {
+    for (let i = 0; i < R; i++) {
+      const a = j * R1 + i, b = a + 1, c = a + R1, d = c + 1;
+      if ((i + j) & 1) idx.push(a, c, b, b, c, d);
+      else idx.push(a, c, d, a, d, b);
+    }
+  }
+  for (let side = 0; side < 4; side++) {
+    for (let k = 0; k < R; k++) {
+      const s0 = EDGE[side * R1 + k], s1 = EDGE[side * R1 + k + 1];
+      const d0 = R1 * R1 + side * R1 + k, d1 = d0 + 1;
+      idx.push(s0, d0, s1, s1, d0, d1, s0, s1, d0, s1, d1, d0);
+    }
+  }
+  return new Uint16Array(idx);
 }
 
 const lin = hexToLinear;
@@ -309,7 +363,7 @@ export function buildTile(req: TileRequest): TileData {
       positions[v * 3] = i * step; positions[v * 3 + 1] = h; positions[v * 3 + 2] = j * step;
       const dx = H[gi + 1] - H[gi - 1], dz = H[gi + G] - H[gi - G];
       let nx = -dx, ny = 2 * step, nz = -dz;
-      const nl = Math.hypot(nx, ny, nz); nx /= nl; ny /= nl; nz /= nl;
+      const nl = Math.sqrt(nx * nx + ny * ny + nz * nz); nx /= nl; ny /= nl; nz /= nl;
       normals[v * 3] = nx; normals[v * 3 + 1] = ny; normals[v * 3 + 2] = nz;
 
       // Geomorph target: the parent tile's surface at this vertex.
@@ -426,12 +480,7 @@ export function buildTile(req: TileRequest): TileData {
 
   // Skirts: a curtain hanging below every edge hides cracks between LOD levels.
   const skirt = step * 3 + 6;
-  const edge: number[] = [];
-  for (let i = 0; i <= R; i++) edge.push(i);
-  for (let i = 0; i <= R; i++) edge.push(R * (R + 1) + i);
-  for (let j = 0; j <= R; j++) edge.push(j * (R + 1));
-  for (let j = 0; j <= R; j++) edge.push(j * (R + 1) + R);
-  edge.forEach((src, e) => {
+  EDGE.forEach((src, e) => {
     const d = vCount + e;
     positions[d * 3] = positions[src * 3];
     positions[d * 3 + 1] = positions[src * 3 + 1] - skirt;
@@ -445,22 +494,6 @@ export function buildTile(req: TileRequest): TileData {
     for (let c = 0; c < 3; c++) foliage[d * 3 + c] = foliage[src * 3 + c];
     morph[d * 3] = morph[src * 3]; morph[d * 3 + 1] = req.size; morph[d * 3 + 2] = morph[src * 3 + 2];
   });
-
-  const idx: number[] = [];
-  for (let j = 0; j < R; j++) {
-    for (let i = 0; i < R; i++) {
-      const a = j * (R + 1) + i, b = a + 1, c = a + R + 1, d = c + 1;
-      if ((i + j) & 1) idx.push(a, c, b, b, c, d);
-      else idx.push(a, c, d, a, d, b);
-    }
-  }
-  for (let side = 0; side < 4; side++) {
-    for (let k = 0; k < R; k++) {
-      const s0 = edge[side * (R + 1) + k], s1 = edge[side * (R + 1) + k + 1];
-      const d0 = vCount + side * (R + 1) + k, d1 = d0 + 1;
-      idx.push(s0, d0, s1, s1, d0, d1, s0, s1, d0, s1, d1, d0);
-    }
-  }
 
   // Lake / river surfaces above sea level: one quad per wet grid cell.
   const wp: number[] = [], wi: number[] = [], wd: number[] = [];
@@ -491,7 +524,7 @@ export function buildTile(req: TileRequest): TileData {
   if (req.size <= GRASS_MAX_TILE) [grass, flowers] = placeGrass(req, grid);
 
   return {
-    year, base, positions, normals, ground, rock, params, patch, foliage, morph, index: new Uint16Array(idx),
+    year, base, positions, normals, ground, rock, params, patch, foliage, morph,
     waterPos: new Float32Array(wp), waterIndex: new Uint32Array(wi), waterData: new Float32Array(wd),
     flora, impostors, grass, flowers, minY: minY - skirt, maxY,
   };
