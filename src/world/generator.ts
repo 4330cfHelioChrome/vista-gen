@@ -3,7 +3,7 @@ import { BIOMES, biomeWeights } from './biomes.ts';
 
 export const SEA_LEVEL = 0;
 /** Bump when generation changes, so cached tiles from older versions are not reused. */
-export const GENERATOR_VERSION = 8;
+export const GENERATOR_VERSION = 9;
 
 export interface Sample {
   /** Terrain height in meters (sea level = 0). */
@@ -74,6 +74,8 @@ const RELIEF = spline([
 const HILL = spline([[-1.0, 90], [-0.3, 160], [0.0, 120], [0.3, 45], [0.6, 14], [1.0, 6]]);
 
 const MAX_MOUNTAIN = 2000;
+/** Distance between karst towers (m). */
+const KARST_CELL = 260;
 
 /**
  * Deterministic world generator, pure in (seed, x, z).
@@ -171,7 +173,7 @@ export class World {
       const plateau = smoothstep(0.05, 0.25, this.mesa.fbm(wx / 2600, wz / 2600, 4)) * 240;
       let hm = h + plateau;
       const k = hm / 34, fk = Math.floor(k);
-      hm = (fk + smoothstep(0.62, 0.95, k - fk)) * 34;
+      hm = (fk + smoothstep(0.45, 0.97, k - fk)) * 34;
       h = lerp(h, hm, mesa * land * (1 - relief));
     }
     if (flatten > 0.01) h = lerp(h, Math.min(h, 3 + (h - 3) * 0.35), flatten * 0.6 * (1 - relief));
@@ -217,12 +219,28 @@ export class World {
     out.karst = 0;
     const kr = smoothstep(0.5, 0.68, this.karstN.fbm(wx / 26000, wz / 26000, 3)) * smoothstep(-0.25, -0.05, c) * (1 - smoothstep(0.2, 0.5, relief)) * offCone;
     if (kr > 0.01) {
-      const cl = worley(x / 260, z / 260, this.seed ^ 0x51ed, this.cell);
-      const hc = hash2(cl.cx, cl.cz, this.seed ^ 0x77);
-      const jag = this.detail.at(x / 40, z / 40) * 0.06;
-      const body = 1 - smoothstep(0.22 + hc * 0.12, 0.34 + hc * 0.12, cl.d + jag);
-      const tower = body * (70 + hc * 190) * (0.7 + 0.3 * smoothstep(0, 0.25, cl.d));
-      h = Math.max(h, lerp(h, Math.max(h, 0) + tower, kr));
+      // The highest of all towers around, not just the nearest one: neighbors of different
+      // height meet in a valley instead of a sheer break. Walls widen with the height, so
+      // they stay steep (about 70 degrees) without outrunning the 2 m ground mesh.
+      const X = x / KARST_CELL, Z = z / KARST_CELL, ix = Math.floor(X), iz = Math.floor(Z), seed = this.seed ^ 0x51ed;
+      const jag = this.detail.fbm(x / 75, z / 75, 3) * 0.07 + this.detail.at(x / 24, z / 24) * 0.012;
+      let tower = 0, body = 0;
+      for (let j = -1; j <= 1; j++) for (let i = -1; i <= 1; i++) {
+        const cx = ix + i, cz = iz + j;
+        const dx = cx + 0.15 + 0.7 * hash2(cx, cz, seed) - X, dz = cz + 0.15 + 0.7 * hash2(cx, cz, seed + 1) - Z;
+        const hc = hash2(cx, cz, this.seed ^ 0x77), high = 70 + hc * 190, wall = high / (KARST_CELL * 2.4);
+        const u = clamp((Math.max(0.33 + hc * 0.12, wall + 0.05) - Math.sqrt(dx * dx + dz * dz) - jag) / wall, 0, 1);
+        if (u === 0) continue;
+        // A short scree foot, a steep wall, a rounded top.
+        const f = u * u * (3 - 2 * u) * 0.35 + (1 - Math.pow(1 - u, 1.5)) * 0.65;
+        tower = Math.max(tower, high * f); body = Math.max(body, f);
+      }
+      if (tower > 0) {
+        // Ledges along the bedding, at slightly wandering heights.
+        const k = tower / 23 + this.detail.at(x / 130 + 3, z / 130) * 0.6, fk = Math.floor(k);
+        tower += (fk + smoothstep(0.3, 0.95, k - fk) - k) * 23 * 0.45 * Math.min(1, tower / 23) * (1 - smoothstep(0.85, 1, body));
+        h = Math.max(h, lerp(h, Math.max(h, 0) + tower, kr));
+      }
       out.karst = kr * (0.4 + 0.6 * body);
     }
 
@@ -280,11 +298,13 @@ export class World {
         // keep the surface below the banks, or the river floats above its own channel.
         const level = Math.min(rawLevel, h - 1.5);
         const channel = (1 - smoothstep(0.0022, 0.0055, rv)) * region;
-        if (h > level) h = lerp(h, level + (h - level) * 0.22, Math.pow(valley, 1.3));
+        // The valley floor sinks towards the river, so a gorge in high mountains ends in slopes
+        // and not in a wall at the water's edge.
+        if (h > level) h = lerp(h, level + (h - level) * (0.05 + 0.17 * smoothstep(0.004, 0.04, rv)), Math.pow(valley, 1.3));
         // Dry country: the river has cut a stepped valley - flood plain, benches, bluffs.
         if (dry > 0.02 && h > level) {
           const k = (h - level + this.detail.at(x / 160, z / 160) * 2.5) / 11, fk = Math.floor(k);
-          const step = level + 0.8 + Math.max(0, fk + smoothstep(0.7, 0.93, k - fk)) * 11;
+          const step = level + 0.8 + Math.max(0, fk + smoothstep(0.55, 0.95, k - fk)) * 11;
           h = lerp(h, step, dry * smoothstep(0.02, 0.2, valley));
           // Flood plain: no step may stand in the channel.
           h = lerp(h, Math.min(h, level + 0.8), smoothstep(0, 0.25, channel) * smoothstep(0, 0.4, dry));
