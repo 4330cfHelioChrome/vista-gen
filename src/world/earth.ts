@@ -25,7 +25,7 @@ const TILES = 'https://s3.amazonaws.com/elevation-tiles-prod/terrarium';
 const N = 256;
 const MIN_ZOOM = 5, MAX_ZOOM = 14;
 /** Web Mercator: circumference at the equator (m). */
-const EQUATOR = 40075016.686;
+export const EQUATOR = 40075016.686;
 /** Limits of usable data: farther south, coarse tiles hold the rock under the ice. */
 export const MIN_LAT = -60, MAX_LAT = 84;
 const DRY = -1e9;
@@ -51,10 +51,10 @@ const NOT_LAKES = [
 
 export const mercX = (lon: number) => (lon + 180) / 360;
 export const mercY = (lat: number) => (1 - Math.asinh(Math.tan((lat * Math.PI) / 180)) / Math.PI) / 2;
-const latOf = (my: number) => (Math.atan(Math.sinh(Math.PI * (1 - 2 * my))) * 180) / Math.PI;
+export const latOf = (my: number) => (Math.atan(Math.sinh(Math.PI * (1 - 2 * my))) * 180) / Math.PI;
 
 /** Level (m) of the open water in the land mask: the Caspian lies below the sea. */
-const seaAt = (lat: number, lon: number) => (lat > 36 && lat < 48.5 && lon > 46 && lon < 55.5 ? -29 : 0);
+export const seaAt = (lat: number, lon: number) => (lat > 36 && lat < 48.5 && lon > 46 && lon < 55.5 ? -29 : 0);
 export const liftAt = (lat: number, lon: number) =>
   DEPRESSIONS.some(([a, b, c, d]) => lat >= a && lat <= b && lon >= c && lon <= d) ? LIFT : 0;
 
@@ -204,7 +204,7 @@ const HOMES = [
   [-20, 46, 5, 0.9], // Madagascar: baobabs
 ];
 
-interface Env { climate: Png; land: Png }
+export interface Env { climate: Png; land: Png }
 const envs = new Map<string, Promise<Env | null>>();
 async function get(url: string): Promise<Uint8Array> {
   for (let attempt = 0; ; attempt++) {
@@ -218,7 +218,7 @@ async function get(url: string): Promise<Uint8Array> {
     }
   }
 }
-function loadEnv(base: string): Promise<Env | null> {
+export function loadEnv(base: string): Promise<Env | null> {
   let p = envs.get(base);
   if (!p) {
     p = Promise.all(['climate.png', 'land.png'].map(async (f) => decodePng(await get(base + f))))
@@ -227,6 +227,39 @@ function loadEnv(base: string): Promise<Env | null> {
     envs.set(base, p);
   }
   return p;
+}
+
+/** 0 open sea, 0.5 near a coast, 1 inland (from the 0.05 degree mask, two bits per cell). */
+export function inlandAt(env: Env | null, lat: number, lon: number): number {
+  const p = env?.land;
+  if (!p) return 0.5;
+  const at = (x: number, y: number) => {
+    x = ((x % p.width) + p.width) % p.width; y = clamp(y, 0, p.height - 1);
+    return ((p.data[y * p.stride + (x >> 2)] >> (6 - 2 * (x & 3))) & 3) / 2;
+  };
+  const fx = ((lon + 180) / 360) * p.width - 0.5, fy = ((90 - lat) / 180) * p.height - 0.5;
+  const x = Math.floor(fx), y = Math.floor(fy), tx = fx - x, ty = fy - y;
+  return lerp(lerp(at(x, y), at(x + 1, y), tx), lerp(at(x, y + 1), at(x + 1, y + 1), tx), ty);
+}
+
+/** Sea-level temperatures (C; year, warmest month) and yearly rain (mm). */
+export function climateAt(env: Env | null, lat: number, lon: number, out: number[]): void {
+  const p = env?.climate;
+  if (!p) { out[0] = 10; out[1] = 19; out[2] = 900; return; }
+  const fx = ((lon + 180) / 360) * p.width, fy = ((90 - lat) / 180) * (p.height - 1);
+  const x = Math.floor(fx), y = Math.min(p.height - 2, Math.floor(fy)), tx = fx - x, ty = fy - y;
+  const a = (x % p.width) * 3, b = ((x + 1) % p.width) * 3, r = y * p.stride, s = r + p.stride;
+  for (let c = 0; c < 3; c++) out[c] = lerp(lerp(p.data[r + a + c], p.data[r + b + c], tx), lerp(p.data[s + a + c], p.data[s + b + c], tx), ty);
+  out[0] = out[0] / 2 - 70; out[1] = out[1] / 2 - 70; out[2] = (out[2] / 2.2) ** 2;
+}
+
+/** One raw elevation tile: 256 x 256 heights (m). */
+export async function loadRaw(zoom: number, i: number, j: number): Promise<Float32Array> {
+  const png = await decodePng(await get(`${TILES}/${zoom}/${i}/${j}.png`));
+  if (png.width !== N || png.height !== N || png.channels < 3 || png.depth !== 8) throw new Error('unexpected tile format');
+  const raw = new Float32Array(N * N);
+  for (let k = 0, o = 0; k < N * N; k++, o += png.channels) raw[k] = png.data[o] * 256 + png.data[o + 1] + png.data[o + 2] / 256 - 32768;
+  return raw;
 }
 
 /** Real terrain with the same interface as the generated World. Data must be loaded first: `prepare`. */
@@ -304,10 +337,7 @@ export class EarthWorld implements TerrainSource {
     this.env = (await loadEnv(this.cfg.base)) ?? this.env;
     let raw: Float32Array;
     try {
-      const png = await decodePng(await get(`${TILES}/${zoom}/${i}/${j}.png`));
-      if (png.width !== N || png.height !== N || png.channels < 3 || png.depth !== 8) throw new Error('unexpected tile format');
-      raw = new Float32Array(N * N);
-      for (let k = 0, o = 0; k < N * N; k++, o += png.channels) raw[k] = png.data[o] * 256 + png.data[o + 1] + png.data[o + 2] / 256 - 32768;
+      raw = await loadRaw(zoom, i, j);
     } catch {
       return this.fromParent(zoom, i, j);
     }
@@ -335,29 +365,7 @@ export class EarthWorld implements TerrainSource {
     return { h, water, missing: true, time: Date.now() };
   }
 
-  /** 0 open sea, 0.5 near a coast, 1 inland (from the 0.05 degree mask, two bits per cell). */
-  private inland(lat: number, lon: number): number {
-    const p = this.env?.land;
-    if (!p) return 0.5;
-    const at = (x: number, y: number) => {
-      x = ((x % p.width) + p.width) % p.width; y = clamp(y, 0, p.height - 1);
-      return ((p.data[y * p.stride + (x >> 2)] >> (6 - 2 * (x & 3))) & 3) / 2;
-    };
-    const fx = ((lon + 180) / 360) * p.width - 0.5, fy = ((90 - lat) / 180) * p.height - 0.5;
-    const x = Math.floor(fx), y = Math.floor(fy), tx = fx - x, ty = fy - y;
-    return lerp(lerp(at(x, y), at(x + 1, y), tx), lerp(at(x, y + 1), at(x + 1, y + 1), tx), ty);
-  }
-
-  /** Sea-level temperatures (year, warmest month) and yearly rain. */
-  private climate(lat: number, lon: number, out: number[]): void {
-    const p = this.env?.climate;
-    if (!p) { out[0] = 10; out[1] = 19; out[2] = 900; return; }
-    const fx = ((lon + 180) / 360) * p.width, fy = ((90 - lat) / 180) * (p.height - 1);
-    const x = Math.floor(fx), y = Math.min(p.height - 2, Math.floor(fy)), tx = fx - x, ty = fy - y;
-    const a = (x % p.width) * 3, b = ((x + 1) % p.width) * 3, r = y * p.stride, s = r + p.stride;
-    for (let c = 0; c < 3; c++) out[c] = lerp(lerp(p.data[r + a + c], p.data[r + b + c], tx), lerp(p.data[s + a + c], p.data[s + b + c], tx), ty);
-    out[0] = out[0] / 2 - 70; out[1] = out[1] / 2 - 70; out[2] = (out[2] / 2.2) ** 2;
-  }
+  private inland(lat: number, lon: number): number { return inlandAt(this.env, lat, lon); }
 
   private c = [0, 0, 0];
   private hit = { h: 0, water: DRY, slope: 0 };
@@ -400,7 +408,7 @@ export class EarthWorld implements TerrainSource {
     let h = this.hit.h;
     h += this.rough.fbm(x / 26, z / 26, 3) * Math.min(3.5, 0.25 + slope * 4) * smoothstep(shore + 0.5, shore + 5, h);
     const { lat, lon } = this.geo(x, z), real = h - this.lift, c = this.c;
-    this.climate(lat, lon, c);
+    climateAt(this.env, lat, lon, c);
     const cool = Math.max(0, real) * 0.0065;
     const { t, m: rain } = climateAxes(c[0] - cool, c[1] - cool, c[2]);
     const m = rain - Math.max(0, rain - 0.74) * smoothstep(0.08, 0.3, slope); // bogs and swamps need level ground
