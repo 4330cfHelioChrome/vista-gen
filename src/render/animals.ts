@@ -1,6 +1,6 @@
 import * as THREE from 'three';
 import { VOICES } from '../audio/calls.ts';
-import { ANIMALS, chooseAnimal, type AnimalSpecies, type Where } from '../world/animalSpecies.ts';
+import { ANIMALS, SWIMS, chooseAnimal, type AnimalSpecies, type Where } from '../world/animalSpecies.ts';
 import { clamp, lerp, smoothstep } from '../world/noise.ts';
 import { animalGeometry } from './animalModel.ts';
 import { atmo, patchMaterial } from './atmosphere.ts';
@@ -34,6 +34,8 @@ const POSE = /* glsl */ `
       p.y += aMove.w * w * 0.15;
     } else if (part == 5.0) {
       p.y += sin(aMove.x - w * 1.4) * w * aMove.y;
+    } else if (part == 6.0) {
+      p.x += sin(aMove.x - w * 1.4) * w * aMove.y;
     }
     p.y += aMove.w * 0.05 * sin(aMove.x) * (part == 1.0 ? 0.0 : 1.0);
   }
@@ -56,6 +58,9 @@ const PATTERN = /* glsl */ `
     } else if (vPat < 3.5) { // rosettes
       vec2 g = vec2(q.z, q.y + q.x * 0.8) * 11.0, c = floor(g), f = fract(g) - 0.5 - (vec2(vgHash(c), vgHash(c + 3.1)) - 0.5) * 0.5;
       float r = length(f); m = smoothstep(0.42, 0.34, r) * smoothstep(0.12, 0.2, r + 0.09 * vgHash(c + 9.0));
+    } else if (vPat > 4.5) { // spots
+      vec2 g = vec2(q.z, q.y + q.x * 0.8) * 13.0, c = floor(g), f = fract(g) - 0.5 - (vec2(vgHash(c), vgHash(c + 3.1)) - 0.5) * 0.45;
+      m = smoothstep(0.3, 0.2, length(f)) * step(0.15, vgHash(c + 5.0));
     } else { // tiger
       float w = sin(q.z * 26.0 + vgNoise(vec2(q.z * 5.0, q.y * 7.0)) * 5.0);
       m = smoothstep(0.55, 0.8, w) * smoothstep(0.1, 0.45, vgNoise(vec2(q.z * 9.0, q.y * 3.0 + q.x * 5.0)));
@@ -96,7 +101,7 @@ interface Herd {
   trunks: { x: number; z: number }[]; blocked: number;
 }
 
-export const HERDS: Record<string, number> = { low: 3, medium: 5, high: 8 };
+export const HERDS: Record<string, number> = { low: 4, medium: 7, high: 11 };
 const REACH = 460, PUFFS = 48;
 
 /** Herds, packs and pods around the camera. */
@@ -125,7 +130,7 @@ export class Animals {
 
   constructor(random: () => number = Math.random) {
     this.random = random;
-    this.materials = ANIMALS.map((s) => patchMaterial(new THREE.MeshStandardMaterial({ vertexColors: true, roughness: s.look.plan === 'fish' ? 0.35 : 0.92, side: THREE.DoubleSide }), {
+    this.materials = ANIMALS.map((s) => patchMaterial(new THREE.MeshStandardMaterial({ vertexColors: true, roughness: SWIMS.has(s.gait) ? 0.35 : 0.92, side: THREE.DoubleSide }), {
       cacheKey: 'vg-animal',
       uniforms: { uMark: { value: new THREE.Color(s.look.mark ?? 0) } },
       vertexHeader: `${POSE}\nattribute float aPat; varying float vPat; varying vec3 vLocal;`,
@@ -156,7 +161,7 @@ export class Animals {
       const h = this.herds[i];
       if (Math.hypot(h.x - cam.x, h.z - cam.z) > REACH || cam.y - h.members[0].y > REACH) { this.herds.splice(i, 1); continue; }
       h.age += dt;
-      if (h.s.gait === 'leap' || h.s.gait === 'breach') this.swim(h, dt, w); else this.roam(h, dt, cam, velocity, w);
+      if (SWIMS.has(h.s.gait)) this.swim(h, dt, w); else this.roam(h, dt, cam, velocity, w);
       h.call -= dt;
       const voice = h.s.voice ? VOICES[h.s.voice] : null;
       if (voice && h.call <= 0) {
@@ -174,7 +179,7 @@ export class Animals {
   /** Can this animal stand (or swim) here? */
   private fits(s: AnimalSpecies, x: number, z: number, w: AnimalWorld): boolean {
     const d = w.depth(x, z);
-    if (s.gait === 'leap') return d > s.look.deep * 5;
+    if (s.gait === 'leap' || s.gait === 'cruise') return d > s.look.deep * 5;
     if (s.gait === 'breach') return d > 25;
     if (d > (s.wades ?? 0.15) * 2.5) return false;
     const y = w.surface(x, z), e = 3;
@@ -336,9 +341,11 @@ export class Animals {
           for (let k = 0; k < 9; k++) this.puff(at, 0.35 + 0.3 * r(), 4 + 4 * r(), 0.7);
           this.onCall('Blow', at);
         }
+      } else if (s.gait === 'cruise') {
+        m.y = s.look.deep * (-0.85 + 0.25 * Math.sin(T * 0.5));
       } else {
         // Arcs through the surface; now and then a real leap.
-        const period = 1.5 + L * 0.35, u = (T % period) / period, n = Math.floor(T / period), high = Math.abs(Math.sin(n * 12.9898 + m.a * 78.2)) > 0.72;
+        const period = 1.5 + L * 0.35, u = (T % period) / period, n = Math.floor(T / period), high = !s.calm && Math.abs(Math.sin(n * 12.9898 + m.a * 78.2)) > 0.72;
         const arc = Math.sin(u * Math.PI * 2);
         m.y = arc > 0 ? arc * (high ? L * 0.62 : L * 0.1) - s.look.deep * 0.4 : arc * L * 0.35 - s.look.deep * 0.4;
         if (y0 > -0.05 && m.y <= -0.05 && high && Math.hypot(m.x - this.cam.x, m.z - this.cam.z) < 220) for (let k = 0; k < 5; k++) this.puff({ x: m.x, y: 0.1, z: m.z }, L * 0.07, 2.4, 1.2);
