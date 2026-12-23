@@ -29,9 +29,14 @@ export class SkySystem {
   constructor(private renderer: THREE.WebGLRenderer, scene: THREE.Scene) {
     this.sky.scale.setScalar(60000);
     this.sky.frustumCulled = false;
-    this.sky.renderOrder = -1;
+    this.sky.renderOrder = 10; // after everything solid, so hidden sky (with its clouds) is never shaded
     const mat = this.sky.material as THREE.ShaderMaterial;
-    mat.depthTest = false;
+    mat.vertexShader = mat.vertexShader.replace('gl_Position.z = gl_Position.w;', `
+      #ifdef USE_REVERSED_DEPTH_BUFFER
+        gl_Position.z = 0.0;
+      #else
+        gl_Position.z = gl_Position.w;
+      #endif`);
     // Night sky glow: Preetham alone goes pitch black after sunset.
     mat.uniforms.uNightSky = { value: 0 };
     mat.fragmentShader = mat.fragmentShader
@@ -133,7 +138,7 @@ export class SkySystem {
 
     // Recapture the environment when the sun moved or clouds drifted enough.
     this.envTimer += dt;
-    if (this.envRT === null || this.lastEnvSun.distanceTo(this.sunDir) > 0.006 || this.envTimer > 4) {
+    if (this.envRT === null || this.lastEnvSun.distanceTo(this.sunDir) > 0.006 || this.envTimer > 12) {
       this.captureEnv(scene);
     }
   }
