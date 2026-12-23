@@ -114,6 +114,28 @@ realistic terrain. It can also load **real places on Earth**.
 - Each kind has its own low-poly model (wing shape, "finger" feathers, forked tail, long neck or legs,
   colors); wings bend at shoulder and wrist in the vertex shader. Birds are drawn larger than life,
   more so far away, to stay visible. The info box lists the kinds nearby; the **Birds** box turns them off.
+- **Resting**: birds sit on the real crown of a tree and sway with it in the wind, stand on the ground, or
+  float on water, then fly on. If the tree dies, they leave.
+- **Nests**: twig nests with eggs or chicks stand in trees and on the ground, always in the same places
+  for a seed. Parents sit on them and fly out and back; a nest vanishes when its tree dies.
+
+### Wildlife
+- **37 kinds of land and sea animals**, by climate, moisture, relief, trees and water: reindeer, musk oxen
+  and polar bears in the cold; deer, boars, moose, bears and wolves in forests; bison and wild horses on
+  grassland; ibex on cliffs; elephants, giraffes, zebras and lions on savanna; camels and oryx in deserts;
+  tigers, tapirs and capybaras in jungles; hippos and crocodiles at warm water; seals and penguins on cold
+  shores; dolphins, orcas and humpback whales at sea.
+- **Real Earth** also checks the continent: kangaroos only in Australia, penguins only in the south, and so on.
+- Herds graze, browse, wander between tree trunks and stay off cliffs and out of deep water. Shy ones run when
+  you come close. Steps match the speed; kangaroos and hares hop, dolphins leap, whales breathe and dive.
+- Bodies are built in code from real measures and moved in the vertex shader (legs, knees, neck, tail).
+  Animals need plants: at vegetation year 0 there are none. The **Wildlife** box turns them off.
+
+### Sound
+- Every bird has its call, and wolves, elk, lions, elephants, whales and others have a voice. All calls are
+  **synthesized in code** (`src/audio/calls.ts`, Web Audio); there are no recordings.
+- Calls come from the direction of the animal, get quieter and duller with distance, arrive late (speed of
+  sound), and echo a little. Browsers allow sound only after the first click or key press.
 
 ### Trees (procedural)
 - **41 plant species grown by an algorithm** (`src/render/treeGen.ts`), not hand-made meshes:
@@ -182,6 +204,7 @@ realistic terrain. It can also load **real places on Earth**.
 | Shift | 6× speed |
 | Mouse wheel | Change base speed |
 | G | Start / pause vegetation growth |
+| M | Sound on / off |
 | H | Hide / show UI |
 | P | Screenshot |
 
@@ -203,7 +226,7 @@ npm run dev
 Open the printed `http://localhost:5173` URL. Other scripts:
 
 - `npm run build` — type-check and build the static site into `dist/`.
-- `npm test` — tests of the Real Earth data handling and the birds (Node's built-in test runner, offline).
+- `npm test` — tests of the Real Earth data handling, the birds, the animals and their calls (Node's built-in test runner, offline).
 - `npm run preview` — serve `dist/` locally.
 - `npm run preview-map -- <seed> <sizeKm> <out.png> [year] [x] [z]` — render a top-down biome map of a seed
   (for tuning the generator without a browser).
@@ -219,7 +242,14 @@ src/world/biomes.ts        Biome table (climate center, grass / foliage / patch 
 src/world/species.ts       Plant species table (kind, leaf color, foliage tint, impostor shape)
 src/world/generator.ts     Height + climate function: continents, mountains, rivers, dunes, mesas
 src/world/birdSpecies.ts   Bird kinds: habitat, group size, flight style, shape and colors
-src/render/birds.ts        Bird models, wing animation and flight behavior
+src/world/animalSpecies.ts Animal kinds: habitat, continents, herd size, gait, body measures and colors
+src/render/birds.ts        Bird models, wing animation, flight and resting
+src/render/perches.ts      Places to sit: tree tops that sway with the wind
+src/render/nests.ts        Nests with eggs and chicks
+src/render/animalModel.ts  Builds animal bodies from their measures
+src/render/animals.ts      Herd behavior, walking animation, coat patterns, whale spray
+src/audio/calls.ts         Recipes for all animal calls and the synthesizer
+src/audio/soundscape.ts    Plays calls in 3D: direction, distance, delay, echo
 src/world/earth.ts         Real terrain: elevation tiles, climate -> biome axes, sea and lakes
 src/world/places.ts        Landmark list with viewpoints
 src/world/png.ts           Small PNG reader with exact values (heights are stored as colors)
@@ -244,7 +274,8 @@ scripts/bake-earth.py      Makes the two maps in public/earth/ (Python; only nee
 public/earth/climate.png   World map of temperature and rain
 public/earth/land.png      World map of sea / coast / inland
 tests/earth.test.ts        Tests for Real Earth
-tests/birds.test.ts        Tests for bird habitats, models and flight
+tests/birds.test.ts        Tests for bird habitats, models, flight, perching and nests
+tests/animals.test.ts      Tests for animal habitats, models, movement and all calls
 docs/superpowers/          Design and plan of Real Earth
 public/favicon.svg         Site icon: a 'V' drawn as contour lines with a sun (copied as-is by Vite)
 .github/workflows/deploy.yml  Builds and deploys to GitHub Pages
@@ -304,6 +335,7 @@ GitHub Actions**.
 
 ## Changelog
 
+- **v0.10** - Wildlife: 37 kinds of animals by habitat and continent; bird and animal calls (synthesized); birds perch on trees, rest and nest.
 - **v0.9** - Birds: 17 kinds that live in fitting habitats and fly in their own ways.
 - **v0.8** - Real Earth: real terrain, climate, sea and lakes for places worldwide, with landmarks,
   coordinates, height scale and shareable links.
