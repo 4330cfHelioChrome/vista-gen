@@ -9,7 +9,7 @@ import { MODELS, SPECIES, stageOf } from '../world/species.ts';
 import type { Grass } from './grass.ts';
 import type { Impostors } from './impostors.ts';
 
-/** Every tile has the same triangles, so all share one index buffer. */
+/** Tiles without cliffs have the same triangles, so they share one index buffer. */
 const INDEX = new THREE.BufferAttribute(tileIndex(), 1);
 
 /** Largest tile edge in meters (32 km). Tiles split into 4 children recursively near the camera. */
@@ -340,7 +340,7 @@ export class Terrain {
     g.setAttribute('groundPatch', new THREE.BufferAttribute(d.patch, 4, true));
     g.setAttribute('foliage', new THREE.BufferAttribute(d.foliage, 4, true));
     g.setAttribute('morph', new THREE.BufferAttribute(d.morph, 4));
-    g.setIndex(INDEX);
+    g.setIndex(d.index ? new THREE.BufferAttribute(d.index, 1) : INDEX);
     g.boundingBox = new THREE.Box3(new THREE.Vector3(0, d.minY - 50, 0), new THREE.Vector3(t.size, d.maxY + 50, t.size));
     g.boundingSphere = g.boundingBox.getBoundingSphere(new THREE.Sphere());
     const m = new THREE.Mesh(g, this.material);
@@ -466,7 +466,7 @@ export class Terrain {
     if (t.regrow) this.pool.cancel(t.regrow);
     if (t.mesh) {
       this.group.remove(t.mesh);
-      t.mesh.geometry.setIndex(null); // shared: must survive this tile
+      if (t.mesh.geometry.index === INDEX) t.mesh.geometry.setIndex(null); // shared: must survive this tile
       t.mesh.geometry.dispose();
     }
     if (t.water) { this.group.remove(t.water); t.water.geometry.dispose(); }
