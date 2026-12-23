@@ -1,5 +1,5 @@
 import * as THREE from 'three';
-import { GLSL_NOISE, patchMaterial } from './atmosphere.ts';
+import { GLSL_DROP_RINGS, GLSL_NOISE, atmo, patchMaterial } from './atmosphere.ts';
 import { SEA_LEVEL } from '../world/generator.ts';
 
 /**
@@ -242,7 +242,7 @@ const OUTPUT = /* glsl */ `
   scat *= (1.0 - T) * VG_WATER_SCATTERING / ext * vgMultipleScattering(vgAbs);
   // Cap the sun glint like Photon does (specular_max_value) so it doesn't overload the bloom.
   vec3 spec = min(reflectedLight.directSpecular, vec3(6.0)) + reflectedLight.indirectSpecular;
-  vec3 water = scat * (1.0 - F) + spec;
+  vec3 water = scat * (1.0 - F) + spec + amb * 0.08 * uRain; // drops roughen the surface, which scatters skylight
   float a = F;
   vec3 col = mix(water, totalDiffuse + spec * 0.3, vgFoam);
   gl_FragColor = vec4(col, mix(a, 1.0, vgFoam));
@@ -272,15 +272,18 @@ function createWaterMaterial(kind: 'sea' | 'inland', uniforms: Record<string, TH
     vertexBegin: sea ? SEA_VERTEX : `vWaterData = wdata;`,
     fragmentHeader: `${sea ? '#define VG_SEA\n' : ''}${sea ? `${GLSL_SEA}\nvarying vec2 vBaseXZ;` : 'varying vec3 vWaterData;'}
       ${GLSL_PHOTON_WAVES}
+      ${GLSL_DROP_RINGS}
       vec3 vgWN = vec3(0.0, 1.0, 0.0); float vgFoam = 0.0; float vgDepth = 0.0; vec3 vgAbs = vec3(0.0);`,
     normalFragment: `${sea ? NORMAL_SEA : NORMAL_INLAND}
+      float vgWd = length(vWorldPos - cameraPosition);
+      if (uRain > 0.0 && vgWd < 70.0) vgWN = normalize(vgWN + vec3(1.0, 0.0, 1.0) * vgDropRings(vWorldPos.xz).xxy * (1.0 - smoothstep(20.0, 70.0, vgWd)));
       normal = normalize((viewMatrix * vec4(vgWN, 0.0)).xyz);`,
     fragmentReplace: [
       // Foam albedo and roughness depend on the normal block (which runs after
       // color_fragment / roughnessmap_fragment), so set them just before lighting.
       ['#include <emissivemap_fragment>', `#include <emissivemap_fragment>
         diffuseColor.rgb = vec3(0.82, 0.86, 0.88) * vgFoam;
-        roughnessFactor = mix(0.03 + 0.1 * smoothstep(300.0, 8000.0, length(vWorldPos - cameraPosition)), 0.75, vgFoam);`],
+        roughnessFactor = mix(0.03 + 0.1 * smoothstep(300.0, 8000.0, length(vWorldPos - cameraPosition)) + 0.12 * uRain, 0.75, vgFoam);`],
       ['#include <opaque_fragment>', OUTPUT],
       // Wave normals can reflect rays below the horizon, where the captured sky is dark:
       // mirror them back up (the sea would reflect sky or more sea there anyway).
@@ -408,6 +411,8 @@ export class Water {
   }
 
   update(camera: THREE.Camera, height: (x: number, z: number) => number, worldVersion: number): void {
+    // Storms raise the sea, calm air smooths it.
+    this.uniforms.uSeaState.value = Math.min(2.1, 0.55 + 0.45 * atmo.uWind.value);
     this.mesh.position.x = camera.position.x;
     this.mesh.position.z = camera.position.z;
     this.seabed.update(camera.position.x, camera.position.z, height, worldVersion);
