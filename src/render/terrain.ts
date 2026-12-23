@@ -1,7 +1,7 @@
 import type { EarthConfig } from '../world/earth.ts';
 import * as THREE from 'three';
 import { WorkerPool } from '../world/workerPool.ts';
-import { FLORA_MAX_TILE, IMPOSTOR_MAX_TILE, RUN, type TileData } from '../world/tileBuilder.ts';
+import { FLORA_MAX_TILE, IMPOSTOR_MAX_TILE, RUN, tileIndex, type TileMesh } from '../world/tileBuilder.ts';
 import { START_YEAR } from '../world/ecology.ts';
 import { modelTops, type Vegetation } from './vegetation.ts';
 import type { Tree } from './perches.ts';
@@ -9,9 +9,14 @@ import { MODELS, SPECIES, stageOf } from '../world/species.ts';
 import type { Grass } from './grass.ts';
 import type { Impostors } from './impostors.ts';
 
+/** Every tile has the same triangles, so all share one index buffer. */
+const INDEX = new THREE.BufferAttribute(tileIndex(), 1);
+
 /** Largest tile edge in meters (32 km). Tiles split into 4 children recursively near the camera. */
 export const ROOT_SIZE = 32768;
 export const MIN_SIZE = 128;
+/** Longest tree shadow considered (m), at a low sun. */
+const SHADOW_REACH = 300;
 /** Tiles kept in memory after they leave the view, for instant reuse (like Distant Horizons' saved LODs). */
 const CACHE_LIMIT = 192;
 
@@ -20,7 +25,7 @@ interface Tile {
   x: number; z: number; size: number;
   mesh: THREE.Mesh | null;
   water: THREE.Mesh | null;
-  data: TileData | null;
+  data: TileMesh | null;
   job: ReturnType<WorkerPool['submit']>['job'] | null;
   ready: boolean;
   wanted: boolean;
@@ -49,14 +54,15 @@ export class Terrain {
   readonly group = new THREE.Group();
   private tiles = new Map<string, Tile>();
   private pool = new WorkerPool();
-  private cache = new Map<string, TileData>();
+  private cache = new Map<string, TileMesh>();
   private prefetching = new Set<string>();
   private lastPos = new THREE.Vector3(Infinity, 0, 0);
   private cam = new THREE.Vector3();
   private aboveGround = 0;
   private floraDirty = false;
+  /** Tiles became ready: their visibility is settled once per frame, not once per tile. */
+  private arrived = false;
   private keys = { flora: '', mid: '', far: '', grass: '', imp: '' };
-  /** Trees on tiles closer than this cast shadows. */
   /** Plants within this distance get full models and cast shadows (set by the quality preset). */
   detailRange = 140;
   /** Up to here: lighter models without shadows; beyond: trunk + crown solids. */
@@ -210,8 +216,9 @@ export class Terrain {
         }
       }
       this.pool.pump();
-      this.resolveVisibility();
+      this.arrived = true;
     }
+    if (this.arrived) this.resolveVisibility();
     this.prefetchTimer += dt;
     if (this.prefetchTimer > 0.5) { this.prefetchTimer = 0; this.prefetch(velocity); }
     this.retryTimer += dt;
@@ -222,7 +229,7 @@ export class Terrain {
     this.refreshTimer += dt;
     // Turning the camera brings other tiles into the (padded) view: that cannot wait.
     camera.getWorldDirection(this.dir);
-    const turned = this.dir.dot(this.viewDir) < Math.cos(0.2);
+    const turned = this.dir.dot(this.viewDir) < Math.cos(0.2) || this.light.dot(this.lastLight) < Math.cos(0.05);
     const models = this.r.vegetation.outdated || this.r.midVegetation.outdated || this.r.farVegetation.outdated;
     if (turned || (models && this.refreshTimer > 0.15) || (this.floraDirty && this.refreshTimer > 0.15) || (this.grown && this.refreshTimer > 0.35)) this.refreshInstances(camera);
   }
@@ -279,7 +286,7 @@ export class Terrain {
         t.regrow = null;
         if (this.tiles.get(t.key) !== t || !t.mesh) return;
         const g = t.mesh.geometry;
-        for (const [name, src] of [['ground', d.ground], ['rock', d.rock], ['params', d.params], ['groundPatch', d.patch], ['foliage', d.foliage]] as const) {
+        for (const [name, src] of [['ground', d.ground], ['rock', d.rock], ['groundPatch', d.patch], ['foliage', d.foliage], ['morph', d.morph]] as const) {
           const a = g.getAttribute(name) as THREE.BufferAttribute;
           a.array.set(src);
           a.needsUpdate = true;
@@ -316,25 +323,24 @@ export class Terrain {
     this.pool.pump();
   }
 
-  private remember(key: string, d: TileData): void {
+  private remember(key: string, d: TileMesh): void {
     this.cache.delete(key);
     this.cache.set(key, d);
     while (this.cache.size > CACHE_LIMIT) this.cache.delete(this.cache.keys().next().value!);
   }
 
-  private onReady(t: Tile, d: TileData): void {
+  private onReady(t: Tile, d: TileMesh): void {
     t.job = null;
     if (this.tiles.get(t.key) !== t || t.ready) return;
     const g = new THREE.BufferGeometry();
     g.setAttribute('position', new THREE.BufferAttribute(d.positions, 3));
-    g.setAttribute('normal', new THREE.BufferAttribute(d.normals, 3));
-    g.setAttribute('ground', new THREE.BufferAttribute(d.ground, 3));
-    g.setAttribute('rock', new THREE.BufferAttribute(d.rock, 3));
-    g.setAttribute('params', new THREE.BufferAttribute(d.params, 4));
-    g.setAttribute('groundPatch', new THREE.BufferAttribute(d.patch, 4));
-    g.setAttribute('foliage', new THREE.BufferAttribute(d.foliage, 3));
-    g.setAttribute('morph', new THREE.BufferAttribute(d.morph, 3));
-    g.setIndex(new THREE.BufferAttribute(d.index, 1));
+    g.setAttribute('normal', new THREE.BufferAttribute(d.normals, 4, true));
+    g.setAttribute('ground', new THREE.BufferAttribute(d.ground, 4, true));
+    g.setAttribute('rock', new THREE.BufferAttribute(d.rock, 4, true));
+    g.setAttribute('groundPatch', new THREE.BufferAttribute(d.patch, 4, true));
+    g.setAttribute('foliage', new THREE.BufferAttribute(d.foliage, 4, true));
+    g.setAttribute('morph', new THREE.BufferAttribute(d.morph, 4));
+    g.setIndex(INDEX);
     g.boundingBox = new THREE.Box3(new THREE.Vector3(0, d.minY - 50, 0), new THREE.Vector3(t.size, d.maxY + 50, t.size));
     g.boundingSphere = g.boundingBox.getBoundingSphere(new THREE.Sphere());
     const m = new THREE.Mesh(g, this.material);
@@ -367,7 +373,7 @@ export class Terrain {
     }
     t.data = d;
     t.ready = true;
-    this.resolveVisibility();
+    this.arrived = true;
   }
 
   /**
@@ -375,6 +381,7 @@ export class Terrain {
    * A wanted ready tile is drawn only once no kept unwanted tile overlaps it.
    */
   private resolveVisibility(): void {
+    this.arrived = false;
     const all = [...this.tiles.values()];
     const wanted = all.filter((t) => t.wanted);
     const stale = all.filter((t) => !t.wanted && t.ready);
@@ -395,6 +402,11 @@ export class Terrain {
   private wide = new THREE.PerspectiveCamera();
   private frustum = new THREE.Frustum();
   private box = new THREE.Box3();
+  /** Direction of the light (away from the sun), set every frame. */
+  readonly light = new THREE.Vector3(0, -1, 0);
+  private lastLight = new THREE.Vector3();
+  /** The tiles of the near ring, in the order they were uploaded. */
+  private nearTiles: Tile[] = [];
   /** View frustum widened by 18 degrees on every side, so small turns need no new upload. */
   private updateFrustum(camera: THREE.PerspectiveCamera): void {
     camera.getWorldDirection(this.viewDir);
@@ -409,12 +421,17 @@ export class Terrain {
 
   private refreshInstances(camera: THREE.PerspectiveCamera): void {
     this.updateFrustum(camera);
-    const seen = (t: Tile) => {
+    this.lastLight.copy(this.light);
+    const seen = (t: Tile, sx = 0, sz = 0) => {
       const m = 30; // tree crowns and the 24 m the camera may move before the next update
-      this.box.min.set(t.x - m, t.data!.minY - m, t.z - m);
-      this.box.max.set(t.x + t.size + m, t.data!.maxY + 60, t.z + t.size + m);
+      this.box.min.set(t.x - m + Math.min(sx, 0), t.data!.minY - m, t.z - m + Math.min(sz, 0));
+      this.box.max.set(t.x + t.size + m + Math.max(sx, 0), t.data!.maxY + 60, t.z + t.size + m + Math.max(sz, 0));
       return this.frustum.intersectsBox(this.box);
     };
+    // How far the shadow of a 40 m tree falls: near trees outside the view still shade what is in it.
+    const flat = Math.hypot(this.light.x, this.light.z) || 1;
+    const reach = Math.min(SHADOW_REACH, (40 * flat) / Math.max(0.01, -this.light.y));
+    const sx = (this.light.x / flat) * reach, sz = (this.light.z / flat) * reach;
     this.floraDirty = false; this.grown = false; this.refreshTimer = 0;
     const vis = [...this.tiles.values()].filter((t) => t.mesh?.visible && t.data);
     const c = this.cam;
@@ -423,14 +440,17 @@ export class Terrain {
       return dx * dx + dz * dz < r * r;
     };
     const allFlora = vis.filter((t) => t.data!.flora.runs.length);
-    const flora = allFlora.filter((t) => within(t, this.detailRange));
+    // Farthest first: the outer shadow cascades need only the far end of the list.
+    const edge = (t: Tile) => Math.hypot(Math.max(c.x - t.x, t.x + t.size - c.x), Math.max(c.z - t.z, t.z + t.size - c.z));
+    const flora = allFlora.filter((t) => within(t, this.detailRange) && seen(t, sx, sz)).sort((a, b) => edge(b) - edge(a));
     const mid = allFlora.filter((t) => seen(t) && !within(t, this.detailRange) && within(t, this.midRange));
     const far = allFlora.filter((t) => seen(t) && !within(t, this.midRange));
     const grass = vis.filter((t) => (t.data!.grass.length || t.data!.flowers.length) && within(t, this.grassRange) && seen(t));
     const imp = vis.filter((t) => t.data!.impostors.length && seen(t));
     const key = (l: Tile[]) => l.map((t) => `${t.key}@${t.data!.year}`).sort().join('|');
     const kf = key(flora), km = key(mid), kr = key(far), kg = key(grass), ki = key(imp);
-    if (kf !== this.keys.flora || this.r.vegetation.outdated) { this.keys.flora = kf; this.r.vegetation.rebuild(flora.map((t) => t.data!.flora)); }
+    if (kf !== this.keys.flora || this.r.vegetation.outdated) { this.keys.flora = kf; this.nearTiles = flora; this.r.vegetation.rebuild(flora.map((t) => t.data!.flora)); }
+    this.r.vegetation.reach = this.nearTiles.map((t) => edge(t) + reach + 24);
     if (km !== this.keys.mid || this.r.midVegetation.outdated) { this.keys.mid = km; this.r.midVegetation.rebuild(mid.map((t) => t.data!.flora)); }
     if (kr !== this.keys.far || this.r.farVegetation.outdated) { this.keys.far = kr; this.r.farVegetation.rebuild(far.map((t) => t.data!.flora)); }
     if (kg !== this.keys.grass) {
@@ -444,7 +464,11 @@ export class Terrain {
   private dispose(t: Tile, keep: boolean): void {
     if (t.job) this.pool.cancel(t.job);
     if (t.regrow) this.pool.cancel(t.regrow);
-    if (t.mesh) { this.group.remove(t.mesh); t.mesh.geometry.dispose(); }
+    if (t.mesh) {
+      this.group.remove(t.mesh);
+      t.mesh.geometry.setIndex(null); // shared: must survive this tile
+      t.mesh.geometry.dispose();
+    }
     if (t.water) { this.group.remove(t.water); t.water.geometry.dispose(); }
     if (keep && t.data && !t.data.missing) this.remember(t.key, t.data);
   }
